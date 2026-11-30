@@ -1,0 +1,113 @@
+// Deterministic statistics for the fitted model: seeded PRNG, OLS, logistic regression by IRLS,
+// quantiles. No clock, no Math.random: the same snapshot always produces the same numbers.
+
+/** mulberry32: a small seeded PRNG, so bootstrap resamples are the same on every run. */
+export function mulberry32(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a |= 0;
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+const clamp = (n: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, n));
+
+/** The median of a non-empty list, taken on a sorted copy so the input order never matters. */
+export function median(values: number[]): number {
+  const s = [...values].sort((x, y) => x - y);
+  const mid = Math.floor(s.length / 2);
+  return s.length % 2 === 1 ? s[mid]! : (s[mid - 1]! + s[mid]!) / 2;
+}
+
+/** The t-quantile of an already-sorted list, by the floor-index rule used everywhere in this entry. */
+export function quantileSorted(sorted: number[], t: number): number {
+  if (sorted.length === 0) return 0;
+  return sorted[clamp(Math.floor(t * sorted.length), 0, sorted.length - 1)]!;
+}
+
+/** Solve A x = b for a small square system by Gauss-Jordan with partial pivoting. */
+function solve(A: number[][], b: number[]): number[] {
+  const k = b.length;
+  const M = A.map((row, i) => [...row, b[i]!]);
+  for (let c = 0; c < k; c++) {
+    let piv = c;
+    for (let r = c + 1; r < k; r++) if (Math.abs(M[r]![c]!) > Math.abs(M[piv]![c]!)) piv = r;
+    const tmp = M[c]!;
+    M[c] = M[piv]!;
+    M[piv] = tmp;
+    for (let r = 0; r < k; r++) {
+      if (r === c) continue;
+      const f = M[r]![c]! / M[c]![c]!;
+      if (f === 0) continue;
+      for (let j = c; j <= k; j++) M[r]![j] = M[r]![j]! - f * M[c]![j]!;
+    }
+  }
+  return M.map((row, i) => row[k]! / M[i]![i]!);
+}
+
+/** Ordinary least squares: beta for y ~ X beta, by the normal equations with a hair of ridge. */
+export function ols(X: number[][], y: number[]): number[] {
+  const k = X[0]!.length;
+  const A = Array.from({ length: k }, () => Array<number>(k).fill(0));
+  const b = Array<number>(k).fill(0);
+  for (let i = 0; i < X.length; i++) {
+    const xi = X[i]!;
+    for (let a = 0; a < k; a++) {
+      b[a] = b[a]! + xi[a]! * y[i]!;
+      for (let c = 0; c < k; c++) A[a]![c] = A[a]![c]! + xi[a]! * xi[c]!;
+    }
+  }
+  for (let a = 0; a < k; a++) A[a]![a] = A[a]![a]! + 1e-9;
+  return solve(A, b);
+}
+
+/** Logistic regression by iteratively reweighted least squares, a fixed iteration cap, ridge 1e-6. */
+export function logitFit(X: number[][], y: number[]): number[] {
+  const k = X[0]!.length;
+  let beta = Array<number>(k).fill(0);
+  for (let it = 0; it < 50; it++) {
+    const g = Array<number>(k).fill(0);
+    const H = Array.from({ length: k }, () => Array<number>(k).fill(0));
+    for (let i = 0; i < X.length; i++) {
+      const xi = X[i]!;
+      const pr = sigmoid(dot(beta, xi));
+      const w = Math.max(1e-9, pr * (1 - pr));
+      for (let a = 0; a < k; a++) {
+        g[a] = g[a]! + xi[a]! * (y[i]! - pr);
+        for (let c = 0; c < k; c++) H[a]![c] = H[a]![c]! + xi[a]! * xi[c]! * w;
+      }
+    }
+    for (let a = 0; a < k; a++) H[a]![a] = H[a]![a]! + 1e-6;
+    const d = solve(H, g);
+    let mx = 0;
+    for (let a = 0; a < k; a++) {
+      beta[a] = beta[a]! + d[a]!;
+      mx = Math.max(mx, Math.abs(d[a]!));
+    }
+    if (mx < 1e-10) break;
+  }
+  return beta;
+}
+
+/** The dot product of a coefficient vector and a feature vector. */
+export function dot(beta: number[], x: number[]): number {
+  return x.reduce((s, v, i) => s + v * beta[i]!, 0);
+}
+
+/** The logistic function, with the argument clamped so exp never overflows. */
+export function sigmoid(z: number): number {
+  return 1 / (1 + Math.exp(-clamp(z, -30, 30)));
+}
+
+/** FNV-1a, 32-bit, over a string's UTF-16 code units: the board's seal, identical in any JS engine. */
+export function fnv1a(text: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return (h >>> 0).toString(16).padStart(8, '0');
+}
