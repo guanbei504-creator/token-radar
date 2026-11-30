@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Token Launch Radar — fitted value × fitted odds</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<main>
+  <header>
+    <p class="kicker">Token launch radar</p>
+    <h1>Pre-token protocols, priced by two fitted models</h1>
+    <p class="sub" id="sub"></p>
+    <nav>
+      <button type="button" id="nav-board" class="on">The board</button>
+      <button type="button" id="nav-live">Already trading</button>
+    </nav>
+  </header>
+
+  <section id="view-board">
+    <div class="formula" id="formula"></div>
+    <p class="integrity" id="integrity">Checking this page against its own board…</p>
+
+    <div class="kpis" id="kpis"></div>
+
+    <section class="card">
+      <h2>Every protocol in the snapshot, accounted for</h2>
+      <div class="ledgerbar" id="ledgerbar"></div>
+      <p class="ledgerlegend" id="ledgerlegend"></p>
+    </section>
+
+    <section class="card" id="evidence">
+      <h2>The evidence: two ladders, and what they rejected</h2>
+      <p class="note" id="evidence-note"></p>
+      <h3>Value ladder — median miss of actual ÷ predicted market cap, lower is better</h3>
+      <div class="tablewrap"><table id="value-ladder"></table></div>
+      <h3>Odds ladder — Brier score of the launch call, lower is better</h3>
+      <div class="tablewrap"><table id="odds-ladder"></table></div>
+      <h3>The launch record the odds fit learns from</h3>
+      <div class="tablewrap"><table id="odds-buckets"></table></div>
+    </section>
+
+    <div class="controls">
+      <input type="search" id="q" placeholder="Search name or slug" aria-label="Search">
+      <select id="cat" aria-label="Category"></select>
+      <select id="tag" aria-label="Watchlist tag">
+        <option value="all">All rows</option>
+        <option value="watchlist">Watchlist</option>
+        <option value="derived">Derived candidates</option>
+        <option value="early">Early finds</option>
+      </select>
+      <span class="chips" id="verdict-chips">
+        <button type="button" data-v="all" class="on">All verdicts</button>
+        <button type="button" data-v="farm">Farm</button>
+        <button type="button" data-v="thin">Thin</button>
+        <button type="button" data-v="skip">Skip</button>
+      </span>
+      <label>Ticket
+        <select id="ticket" aria-label="Ticket">
+          <option value="1000">$1,000</option>
+          <option value="5000" selected>$5,000</option>
+          <option value="25000">$25,000</option>
+        </select>
+      </label>
+      <label>Share
+        <select id="share" aria-label="Depositor share">
+          <option value="0.035">3.5%</option>
+          <option value="0.07" selected>7%</option>
+          <option value="0.14">14%</option>
+        </select>
+      </label>
+      <label>T-bill
+        <select id="tbill" aria-label="Treasury bill rate">
+          <option value="0">0%</option>
+          <option value="0.04" selected>4%</option>
+          <option value="0.08">8%</option>
+        </select>
+      </label>
+      <select id="sort" aria-label="Sort">
+        <option value="rank">Sort: rank</option>
+        <option value="implied">Sort: implied value</option>
+        <option value="launch">Sort: if it launches</option>
+        <option value="odds">Sort: launch odds</option>
+        <option value="tvl">Sort: TVL</option>
+        <option value="nph">Sort: net per hour</option>
+      </select>
+      <button type="button" id="export">Export CSV</button>
+    </div>
+    <p class="count" id="count"></p>
+    <div class="tablewrap">
+      <table id="board"></table>
+    </div>
+    <p class="empty" id="empty" hidden>No protocol matches. Loosen a filter.</p>
+
+    <section class="card" id="model-card"></section>
+  </section>
+
+  <section id="view-detail" hidden>
+    <button type="button" id="back">← Back to the board</button>
+    <div id="detail"></div>
+  </section>
+
+  <section id="view-live" hidden>
+    <h2>Already trading — set aside, at the market's own prices</h2>
+    <p class="note">These protocols have tokens. The radar never ranks them; the two fits learn
+    from the ones among them with a usable record, and the board prices only what has not launched.</p>
+    <div class="tablewrap">
+      <table id="live"></table>
+    </div>
+  </section>
+
+  <footer id="foot"></footer>
+</main>
+<script src="../data.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
