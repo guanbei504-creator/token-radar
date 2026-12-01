@@ -9,7 +9,14 @@ protocol that records no token yet by an implied token value, with a farm plan f
 
 **The model in one line:** implied value = a fitted launch value × a fitted launch odds. The
 launch value is a regression of ln(market cap) on ln(TVL) fitted on the snapshot's priced peers;
-the odds are a logistic fit on the launch record of every protocol listed at least a year. How
+the odds are a logistic fit on the launch record — and the launch question itself is raced two
+ways before fitting: open-ended (listed at least a year, token recorded) against a fixed
+two-year horizon (listed at least two years, so the whole window is watched by the snapshot).
+Both targets are fitted by the same ladder and scored held-out against their own base rates;
+the open-ended target wins on combined held-out skill, 21.8 per cent against 16.6 per cent —
+the two-year target's cross-validation is better (0.1950 against 0.2068) but its walk-forward
+is worse (0.2909 against 0.2281), and neither target reaches a 0.21 walk-forward Brier on this
+snapshot. Both rows are tabled on the dashboard; the board prices the winner. How
 each fit is chosen is published, and the rules differ by fit, deliberately. The value ladder
 runs the strict gate — a term joins only if it improves two held-out tests (leave-one-out and
 walk-forward) and keeps its coefficient's sign in at least 90 per cent of bootstrap refits — and
@@ -21,14 +28,15 @@ control among them, are published on the dashboard with their scores. The odds f
 coefficients are published with standard errors from the fit's own information matrix — years
 listed 1.795 ± 0.276, category launch share 6.757 ± 0.965, both pinned several standard errors
 from zero, and the category's median age −0.673 ± 0.530, weaker at z 1.3 and kept on its
-held-out record rather than its z. The odds fit's calibration is charted on the dashboard from
+held-out record rather than its z. The odds fit's calibration is tabled on the dashboard from
 out-of-fold predictions, bottom bin included where it under-calls.
 
 **The value fit's category effect is adopted, on a stated balance.** It does not come from
 the ladder — under the ladder's gate every category construction fails, because the snapshot's 34
-categories hold a median of 2 priced peers each. Instead a search at build time scores 132
+categories hold a median of 2 priced peers each. Instead a search at build time scores 147
 variants three ways — ratio-space category multiples on a shrinkage grid (k = 1..12, 20),
-median and mean residual offsets, ridge dummies, empirical-Bayes shrinkage, 3-peer, 5-peer
+median residual offsets, log-space mean-residual offsets shrunk by pseudo-count over a λ grid
+(λ = 1..64, on the straight and the curved line), ridge dummies, empirical-Bayes shrinkage, 3-peer, 5-peer
 and 8-peer category floors, multiples capped at ten times the global median, a curved
 (ln TVL)² size line, a Huber-robust line, their combinations, and ensembles of member fits
 combined by geometric mean or median — and adopts the lowest combined miss: leave-one-out and
@@ -43,7 +51,10 @@ walk-forward miss ×2.82 against ×3.41 for the size line alone, and leave-one-o
 ×3.40 — this round the category effect improves both held-out tests — with category offsets
 whose sign holds in 80 per cent of bootstrap refits, under the 90 per cent bar the ladder
 enforces on its own terms. The costs are printed with it, here and on the dashboard: the
-winner's stability, the vetoed rows with their scores, and every losing variant tabled.
+winner's stability, the vetoed rows with their scores, and every losing variant tabled. The
+log-space pseudo-count family — the newest challenger — takes the single best walk-forward of
+the search on its curved line at λ = 2 (×2.57) and still loses: its leave-one-out is ×4.09,
+and the combined rule does not let a forward gain be bought with a leave-one-out loss.
 Every row also carries a costed verdict: at a standard $5,000 ticket, the depositor's slice
 of the implied value less the farm plan's fees less the Treasury-bill interest forgone, per
 hands-on hour, decides FARM, THIN or SKIP. Every input is a figure in the snapshot; no
@@ -68,14 +79,17 @@ market's own market cap — they are the peers the model learns from.
 - `lib/stats.ts` — the deterministic statistics both fits run on: seeded PRNG, OLS, logistic
   regression, quantiles, the board's seal.
 - `dashboard/` — a static page (no network, no framework): sortable and filterable board with
-  live re-priced verdicts, a detail view per protocol with the figure's waterfall chart, the
+  live re-priced verdicts and a plan summary on every row, a compact evidence strip above the
+  board carrying the held-out record and the fitted equations, a detail view per protocol with
+  the figure's step-by-step derivation table (every step with its basis), the
   odds taken apart term by term with their standard errors, the category's own record and its
   nearest priced peers, the evidence section — both ladders, the category-effect search, the
-  coefficients, the launch record, the odds calibration chart, and the value fit drawn as a
-  scatter of every priced peer against its fitted line — and the already-trading view. The
-  page's own verdict arithmetic mirrors the board's pricing term for term, and its integrity
-  strip re-derives the priced peers' fitted values as well as every board row, and re-checks
-  the calibration bins' arithmetic.
+  coefficients, the two-target odds race, the launch record, the odds calibration table, and
+  the value fit drawn as a scatter of every priced peer against its fitted line — and the
+  already-trading view, which adds the model's own price and the actual-to-model ratio for
+  every row. The page's own verdict arithmetic mirrors the board's pricing term for term, and
+  its integrity strip re-derives the priced peers' fitted values as well as every board row,
+  and re-checks the calibration bins' arithmetic.
 - `screenshots/` — the board, a farm detail view, the farm filter sorted by net per hour, and
   the already-trading view, as the judge sees them.
 - `vendor/makefun-board.ts` — the kit's dossier library, vendored unchanged.
