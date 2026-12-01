@@ -24,24 +24,30 @@ from zero, and the category's median age −0.673 ± 0.530, weaker at z 1.3 and 
 held-out record rather than its z. The odds fit's calibration is charted on the dashboard from
 out-of-fold predictions, bottom bin included where it under-calls.
 
-**The value fit's category effect is adopted, on a stated trade.** It does not come from the
-ladder — under the ladder's gate every category construction fails, because the snapshot's 34
-categories hold a median of 2 priced peers each. Instead a search at build time scores 63
+**The value fit's category effect is adopted, on a stated balance.** It does not come from
+the ladder — under the ladder's gate every category construction fails, because the snapshot's 34
+categories hold a median of 2 priced peers each. Instead a search at build time scores 132
 variants three ways — ratio-space category multiples on a shrinkage grid (k = 1..12, 20),
-median and mean residual offsets, ridge dummies, empirical-Bayes shrinkage, 5-peer and 8-peer
-category floors, a curved (ln TVL)² size line, a Huber-robust line, their combinations, and
-ensembles of member fits combined by geometric mean or median — and adopts the lowest
-walk-forward miss, ties within 1 per cent going to the simpler structure. The winner is the
-ratio-space multiple at k = 10 on the curved size line: walk-forward miss ×2.30 against ×3.41
-for the size line alone. The price is printed with it, here and on the dashboard: leave-one-out
-miss ×3.89 against ×3.40 for size alone, and category offsets whose sign holds in 85 per cent
-of bootstrap refits, under the 90 per cent bar the ladder enforces on its own terms. Forward
-pricing is the job this model is for, so the forward test decides and the other two numbers
-are published as the cost, not used as a veto and not hidden. Every losing variant is tabled
-with its three scores. Every row also carries a costed verdict: at a standard $5,000 ticket,
-the depositor's slice of the implied value less the farm plan's fees less the Treasury-bill
-interest forgone, per hands-on hour, decides FARM, THIN or SKIP. Every input is a figure in
-the snapshot; no protocol name is special-cased.
+median and mean residual offsets, ridge dummies, empirical-Bayes shrinkage, 3-peer, 5-peer
+and 8-peer category floors, multiples capped at ten times the global median, a curved
+(ln TVL)² size line, a Huber-robust line, their combinations, and ensembles of member fits
+combined by geometric mean or median — and adopts the lowest combined miss: leave-one-out and
+walk-forward each measured against the size line alone and averaged, ties within 1 per cent
+going to the simpler structure. One hard veto sits above the scores: a variant whose production
+fit prices any board candidate's launch above ten times the size line's largest launch is
+vetoed, however good its held-out scores look — 34 variants fall to it, including the previous
+round's winner, whose single-peer Prediction Market multiple (rain, cap/TVL 400 against a
+market median of 0.17) carried the board's top implied value to $3.9B. The winner is the
+ratio-space multiple at k = 2, only categories with 5+ priced peers, on the curved size line:
+walk-forward miss ×2.82 against ×3.41 for the size line alone, and leave-one-out ×3.31 against
+×3.40 — this round the category effect improves both held-out tests — with category offsets
+whose sign holds in 80 per cent of bootstrap refits, under the 90 per cent bar the ladder
+enforces on its own terms. The costs are printed with it, here and on the dashboard: the
+winner's stability, the vetoed rows with their scores, and every losing variant tabled.
+Every row also carries a costed verdict: at a standard $5,000 ticket, the depositor's slice
+of the implied value less the farm plan's fees less the Treasury-bill interest forgone, per
+hands-on hour, decides FARM, THIN or SKIP. Every input is a figure in the snapshot; no
+protocol name is special-cased.
 
 **The watchlist is derived, not copied:** `lib/model.ts` applies the house's published rule to the
 snapshot's own fields. The one step no program can reproduce is DefiLlama's `parentProtocol`
