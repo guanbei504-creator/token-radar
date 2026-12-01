@@ -108,6 +108,10 @@ td { padding: 9px 14px; border-bottom: 1px solid var(--line-soft); vertical-alig
 .banner.thin { border-color: #4d3a17; background: #1a1409; }
 .banner.skip { background: var(--panel); color: var(--muted); }
 table.wf td:first-child { color: var(--muted); }
+.wfchart { display: block; width: 100%; height: auto; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); }
+.wfchart text { font-family: var(--font-num); }
+.wfcap { color: var(--muted); font-size: 13.5px; margin: 8px 0 12px; max-width: 96ch; }
+.wfcap b { color: var(--ink); }
 .plan { margin: 0; padding-left: 21px; display: grid; gap: 11px; }
 .plan li { line-height: 1.55; }
 .plan li::marker { color: var(--amber); font-family: var(--font-num); }

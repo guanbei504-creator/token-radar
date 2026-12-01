@@ -37,6 +37,12 @@
       <div class="tablewrap"><table id="value-ladder"></table></div>
       <h3>Odds ladder — Brier score of the launch call, lower is better</h3>
       <div class="tablewrap"><table id="odds-ladder"></table></div>
+      <h3>Odds coefficients — with the fit's own standard errors</h3>
+      <div class="tablewrap"><table id="odds-coefs"></table></div>
+      <p class="note">A coefficient's standard error is the square root of the diagonal of the inverse
+      information matrix of the fitted logistic regression — computed inside the fit itself, not
+      estimated afterwards. A |z| above roughly 2 reads as an effect the record pins down; below it,
+      a direction at best. Terms the ladder rejected never reach this table; their scores are above.</p>
       <h3>The launch record the odds fit learns from</h3>
       <div class="tablewrap"><table id="odds-buckets"></table></div>
     </section>

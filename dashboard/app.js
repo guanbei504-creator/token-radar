@@ -24,6 +24,13 @@
   var signed = function (n) { return (n < 0 ? '−$' : '$') + Math.round(Math.abs(n)).toLocaleString('en-US'); };
   var pct = function (x, d) { return (x * 100).toFixed(d === undefined ? 0 : d) + '%'; };
   var miss = function (x) { return '×' + x.toFixed(2); };
+  var med = function (xs) {
+    if (!xs.length) return 0;
+    var s = xs.slice().sort(function (a, b) { return a - b; });
+    var m = Math.floor(s.length / 2);
+    return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
+  };
+  var trunc = function (s, n) { return s.length > n ? s.slice(0, n - 1) + '…' : s; };
   var growthTerm = function (c) { return Math.max(-50, Math.min(100, c === null || c === undefined ? 0 : c)) / 100; };
 
   // ------------------------------------------------------------ the model, re-run in the browser
@@ -156,6 +163,16 @@
     D.evidence.odds_buckets.map(function (b) {
       return '<tr><td>' + esc(b.label) + '</td><td class="num">' + b.n + '</td><td class="num">' + b.launched + '</td><td class="num">' + pct(b.rate, 1) + '</td></tr>';
     }).join('');
+  (function oddsCoefs() {
+    var rows = [['Intercept', O.intercept, O.se_intercept]];
+    [['Years listed, ln', O.years_coef, O.se_years], ['Category launch share', O.catshare_coef, O.se_catshare],
+     ['Size — ln TVL', O.size_coef, O.se_size], ['Seven-day TVL growth', O.growth_coef, O.se_growth],
+     ['Chain count, ln', O.chains_coef, O.se_chains]].forEach(function (t) { if (t[1] !== null) rows.push(t); });
+    $('#odds-coefs').innerHTML = '<tr><th>Odds term</th><th class="num">Coefficient</th><th class="num">Std. error</th><th class="num">z</th></tr>' +
+      rows.map(function (t) {
+        return '<tr><td>' + t[0] + '</td><td class="num">' + t[1].toFixed(3) + '</td><td class="num">' + t[2].toFixed(3) + '</td><td class="num">' + (t[1] / t[2]).toFixed(1) + '</td></tr>';
+      }).join('');
+  })();
 
   // ------------------------------------------------------------ the board
   var cats = [];
@@ -215,7 +232,130 @@
       var sa = a.category === r.category ? 0 : 1, sb = b.category === r.category ? 0 : 1;
       if (sa !== sb) return sa - sb;
       return Math.abs(Math.log(a.tvl_usd) - lt) - Math.abs(Math.log(b.tvl_usd) - lt);
-    }).slice(0, 5);
+    }).slice(0, 8);
+  }
+  // The figure's build as a chart, in log space: every step multiplies the running value, so equal
+  // vertical distances are equal multiples. Drawn from the same published parameters launchValue()
+  // and launchOdds() price with, so the chart cannot disagree with the board it explains.
+  function waterfall(r) {
+    var v = D.fit.value;
+    var L = function (x) { return Math.log10(Math.max(1, x)); };
+    var bars = []; // {label, detail, from|null, to, kind, val, mult} — levels are log10 dollars
+    var cap = [];
+    var cum;
+    if (v.intercept === null) {
+      cum = L(r.tvl_usd * v.flat_ratio);
+      bars.push({ label: 'Flat multiple', detail: 'cap/TVL × TVL', from: null, to: cum, kind: 'total', val: r.tvl_usd * v.flat_ratio });
+      cap.push('TVL × the flat cap/TVL multiple');
+    } else {
+      cum = v.intercept / Math.LN10;
+      bars.push({ label: 'Base', detail: 'a $100M-TVL launch', from: null, to: cum, kind: 'total', val: Math.exp(v.intercept) });
+      cap.push('<b>' + usd(Math.exp(v.intercept)) + '</b> base');
+      var parts = [{ label: 'Size', detail: 'TVL ' + usd(r.tvl_usd), d: v.slope * (Math.log(r.tvl_usd) - Math.log(1e8)) }];
+      if (v.growth_coef !== null) parts.push({ label: '7d growth', detail: r.change_7d === null ? 'no 7d move' : (r.change_7d >= 0 ? '+' : '−') + Math.abs(r.change_7d).toFixed(1) + '% in 7d', d: v.growth_coef * growthTerm(r.change_7d) });
+      if (v.age_coef !== null) parts.push({ label: 'Years listed', detail: r.age_days === null ? 'age not recorded' : (r.age_days / 365.25).toFixed(1) + ' years', d: v.age_coef * Math.log(1 + (r.age_days === null ? v.median_age_days : r.age_days) / 365.25) });
+      if (v.chains_coef !== null) parts.push({ label: 'Chains', detail: r.chains.length + (r.chains.length === 1 ? ' chain' : ' chains'), d: v.chains_coef * Math.log(Math.max(1, r.chains.length)) });
+      parts.push({ label: 'Category', detail: r.category || 'uncategorised', d: r.category ? (v.cat_offsets[r.category] || 0) : 0 });
+      parts.forEach(function (p) {
+        var from = cum;
+        cum += p.d / Math.LN10;
+        var m = '×' + Math.exp(p.d).toFixed(2);
+        bars.push({ label: p.label, detail: p.detail, from: from, to: cum, kind: p.d >= 0 ? 'up' : 'down', val: Math.exp(cum * Math.LN10), mult: m });
+        cap.push(m + ' ' + p.label.toLowerCase());
+      });
+    }
+    bars.push({ label: 'If it launches', detail: 'value fit\u2019s price', from: null, to: L(r.launch_value_usd), kind: 'total', val: r.launch_value_usd });
+    bars.push({ label: 'Launch odds', detail: 'odds fit\u2019s call', from: L(r.launch_value_usd), to: L(r.implied_value_usd), kind: 'odds', val: r.implied_value_usd, mult: '×' + r.odds.toFixed(2) });
+    bars.push({ label: 'Implied value', detail: 'the board\u2019s number', from: null, to: L(r.implied_value_usd), kind: 'total', val: r.implied_value_usd });
+    cap.push('= <b>' + usdFull(r.launch_value_usd) + '</b> if it launches; × ' + pct(r.odds, 1) + ' launch odds = <b>' + usdFull(r.implied_value_usd) + '</b> implied');
+    var W = 760, H = 290, mL = 58, mR = 10, mT = 24, mB = 62;
+    var pw = W - mL - mR, ph = H - mT - mB;
+    var levels = [];
+    bars.forEach(function (b) { levels.push(b.to); if (b.from !== null) levels.push(b.from); });
+    var hi = Math.ceil(Math.max.apply(null, levels) + 0.35);
+    var lo = Math.floor(Math.min.apply(null, levels) - 0.35);
+    if (hi - lo < 2) lo = hi - 2;
+    var Y = function (lv) { return mT + (hi - lv) / (hi - lo) * ph; };
+    var slot = pw / bars.length, bw = Math.min(88, slot * 0.6);
+    var X = function (i) { return mL + slot * i + (slot - bw) / 2; };
+    var COL = { total: '#e8a33d', up: '#3fb96f', down: '#e5534b', odds: '#4f9da6' };
+    var s = '<svg class="wfchart" viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="Waterfall chart of how this row\u2019s implied value is built">';
+    for (var g = lo; g <= hi; g++) {
+      s += '<line x1="' + mL + '" y1="' + Y(g).toFixed(1) + '" x2="' + (W - mR) + '" y2="' + Y(g).toFixed(1) + '" stroke="#18222e"/>' +
+        '<text x="' + (mL - 6) + '" y="' + (Y(g) + 3.5).toFixed(1) + '" fill="#5f7082" font-size="10.5" text-anchor="end">' + usd(Math.pow(10, g)) + '</text>';
+    }
+    bars.forEach(function (b, i) {
+      var top = b.from === null ? b.to : Math.max(b.from, b.to);
+      var bot = b.from === null ? lo : Math.min(b.from, b.to);
+      if (b.from !== null) {
+        s += '<line x1="' + (X(i - 1) + bw).toFixed(1) + '" y1="' + Y(b.from).toFixed(1) + '" x2="' + X(i).toFixed(1) + '" y2="' + Y(b.from).toFixed(1) + '" stroke="#3a4a5c" stroke-dasharray="3 3"/>';
+      }
+      s += '<rect x="' + X(i).toFixed(1) + '" y="' + Y(top).toFixed(1) + '" width="' + bw.toFixed(1) + '" height="' + Math.max(1.5, Y(bot) - Y(top)).toFixed(1) + '" fill="' + COL[b.kind] + '" rx="2"/>' +
+        '<text x="' + (X(i) + bw / 2).toFixed(1) + '" y="' + (Y(b.to) - 6).toFixed(1) + '" fill="#e9eef4" font-size="11.5" font-weight="600" text-anchor="middle">' + usd(b.val) + '</text>' +
+        '<text x="' + (X(i) + bw / 2).toFixed(1) + '" y="' + (H - 41) + '" fill="#93a1b0" font-size="11" text-anchor="middle">' + esc(trunc(b.label, 15)) + '</text>' +
+        '<text x="' + (X(i) + bw / 2).toFixed(1) + '" y="' + (H - 26) + '" fill="#5f7082" font-size="10" text-anchor="middle">' + esc(trunc(b.detail, 19)) + '</text>' +
+        (b.mult ? '<text x="' + (X(i) + bw / 2).toFixed(1) + '" y="' + (H - 11) + '" fill="' + COL[b.kind] + '" font-size="10.5" text-anchor="middle">' + b.mult + '</text>' : '');
+    });
+    s += '</svg><p class="wfcap">The build in one line: ' + cap.join(' ') + '. The axis is logarithmic — each gridline is ten times the one below.</p>';
+    return s;
+  }
+  // The odds, taken apart: each kept term's contribution to this row's z, with the fit's own
+  // standard error beside its coefficient. The z shown is rebuilt from the published parameters.
+  function oddsBuild(r) {
+    var o = D.fit.odds;
+    var age = r.age_days === null ? o.median_age_days : r.age_days;
+    var rows = [['Intercept', '—', o.intercept, o.se_intercept, o.intercept]];
+    if (o.years_coef !== null) {
+      var f1 = Math.log(Math.max(1, age) / 365.25);
+      rows.push(['Years listed, ln', f1.toFixed(2) + (r.age_days === null ? ' (median age)' : ''), o.years_coef, o.se_years, o.years_coef * f1]);
+    }
+    if (o.catshare_coef !== null) {
+      var learned = r.category !== null && o.cat_share[r.category] !== undefined;
+      var sh = learned ? o.cat_share[r.category] : o.global_rate;
+      rows.push(['Category launch share', pct(sh, 1) + (learned ? '' : ' (global rate)'), o.catshare_coef, o.se_catshare, o.catshare_coef * sh]);
+    }
+    if (o.size_coef !== null) {
+      var f3 = Math.log(Math.max(1, r.tvl_usd) / 1e8);
+      rows.push(['Size — ln TVL', f3.toFixed(2), o.size_coef, o.se_size, o.size_coef * f3]);
+    }
+    if (o.growth_coef !== null) {
+      var f4 = growthTerm(r.change_7d);
+      rows.push(['Seven-day TVL growth', (f4 * 100).toFixed(0) + '%', o.growth_coef, o.se_growth, o.growth_coef * f4]);
+    }
+    if (o.chains_coef !== null) {
+      var f5 = Math.log(Math.max(1, r.chains.length));
+      rows.push(['Chain count, ln', f5.toFixed(2), o.chains_coef, o.se_chains, o.chains_coef * f5]);
+    }
+    var z = 0;
+    rows.forEach(function (x) { z += x[4]; });
+    var body = rows.map(function (x) {
+      return '<tr><td>' + x[0] + '</td><td class="num">' + x[1] + '</td><td class="num">' + x[2].toFixed(3) + ' ± ' + x[3].toFixed(3) + '</td><td class="num">' + (x[4] >= 0 ? '+' : '−') + Math.abs(x[4]).toFixed(3) + '</td></tr>';
+    }).join('');
+    return { body: body, z: z };
+  }
+  // The category's own record, from the same published data: how its priced peers are priced, how
+  // the fit did on them, what the odds fit learned from its launch record, where this row stands.
+  function categoryBlock(r) {
+    if (!r.category) {
+      return '<p class="note">The snapshot gives this protocol no category, so both fits fall back to their global figures for it: no category offset in the value fit, the global launch share in the odds fit.</p>';
+    }
+    var cp = D.peers.filter(function (p) { return p.category === r.category; });
+    var ratios = cp.map(function (p) { return p.mcap_usd / p.pred_usd; });
+    var capTvls = cp.map(function (p) { return p.mcap_usd / p.tvl_usd; });
+    var catRows = D.rows.filter(function (x) { return x.category === r.category; });
+    var pos = 0;
+    catRows.forEach(function (x, i) { if (x.slug === r.slug) pos = i + 1; });
+    var off = V.cat_offsets[r.category];
+    var share = O.cat_share[r.category];
+    var lines = [
+      ['Priced peers in ' + esc(r.category), cp.length + ' of ' + D.peers.length + ' the value fit learned from'],
+      ['Their median market cap ÷ TVL', cp.length ? '×' + med(capTvls).toFixed(2) : '— no priced peer in this category'],
+      ['The value fit\u2019s record on them — median actual ÷ fit', cp.length ? '×' + med(ratios).toFixed(2) : '—'],
+      ['Category offset inside the value fit', off === undefined ? 'none — the category prices on the global line' : '×' + Math.exp(off).toFixed(2) + ' on the size price'],
+      ['Launch share the odds fit learned for it', share === undefined ? pct(O.global_rate, 1) + ' — the global rate; too few dated members to learn one' : pct(share, 1) + ', against ' + pct(O.global_rate, 1) + ' across all categories'],
+      ['Ranked rows in this category', catRows.length + ' — this one stands #' + pos + ' of them, between ' + usd(catRows[0].implied_value_usd) + ' and ' + usd(catRows[catRows.length - 1].implied_value_usd) + ' implied']
+    ];
+    return '<div class="tablewrap"><table class="wf">' + lines.map(function (x) { return '<tr><td>' + x[0] + '</td><td class="num">' + x[1] + '</td></tr>'; }).join('') + '</table></div>';
   }
   function splitStep(s) {
     var m = /^(.*) Cost: (.*?) Time: (about .*)$/.exec(s);
@@ -229,9 +369,6 @@
     var pays = threshold(r, false), clears = threshold(r, true);
     var wf = [
       ['Total value locked (snapshot)', usdFull(r.tvl_usd)],
-      ['Launch value — the value fit\u2019s price if a token launches', usdFull(r.launch_value_usd)],
-      ['Launch odds — the odds fit\u2019s probability a token comes', pct(r.odds, 1)],
-      ['Implied value — launch value × odds', usdFull(r.implied_value_usd)],
       ['Value range — the fit\u2019s P25 to P75 on held-out peers', usdFull(r.value_p25_usd) + ' – ' + usdFull(r.value_p75_usd)],
       ['Rank range — across 150 bootstrap refits of both fits', '#' + r.rank_lo + ' – #' + r.rank_hi + ' (board rank #' + r.rank + ')'],
       ['Your slice — ' + pct(state.share, 1) + ' of the drop on a ' + usdFull(state.ticket) + ' ticket in a ' + usdFull(r.tvl_usd) + ' pool', signed(e.slice)],
@@ -241,9 +378,13 @@
       ['Hands-on time in the plan', e.hours.toFixed(1) + ' hours'],
       ['Net per hour', (e.nph < 0 ? '−$' : '$') + Math.abs(e.nph).toFixed(2)]
     ];
-    var peers = nearestPeers(r).map(function (p) {
-      return '<tr><td>' + esc(p.name) + (p.category === r.category ? ' <span class="tag derived">same category</span>' : '') + '</td><td class="num">' + usd(p.tvl_usd) + '</td><td class="num">' + usd(p.pred_usd) + '</td><td class="num">' + usd(p.mcap_usd) + '</td><td class="num">×' + (p.mcap_usd / p.pred_usd).toFixed(2) + '</td></tr>';
+    var near = nearestPeers(r);
+    var peers = near.map(function (p) {
+      return '<tr><td>' + esc(p.name) + (p.category === r.category ? ' <span class="tag derived">same category</span>' : '') + '</td><td class="num">' + usd(p.tvl_usd) + '</td><td class="num">×' + (p.tvl_usd / r.tvl_usd).toFixed(1) + '</td><td class="num">' + usd(p.pred_usd) + '</td><td class="num">' + usd(p.mcap_usd) + '</td><td class="num">×' + (p.mcap_usd / p.pred_usd).toFixed(2) + '</td></tr>';
     }).join('');
+    var nearMed = med(near.map(function (p) { return p.mcap_usd / p.pred_usd; }));
+    var sameCat = D.peers.filter(function (p) { return p.category === r.category; });
+    var ob = oddsBuild(r);
     var tickets = [1000, 5000, 25000], shares = [0.035, 0.07, 0.14];
     var matrix = '<tr><th>Net of fees and T-bills</th>' + shares.map(function (s) { return '<th class="num">' + pct(s, 1) + ' of the drop</th>'; }).join('') + '</tr>' +
       tickets.map(function (t) {
@@ -259,11 +400,19 @@
       '<div class="banner ' + e.verdict + '"><b>' + vName[e.verdict] + '</b> at a ' + usdFull(state.ticket) + ' ticket — net ' + signed(e.net) + ', ' +
       (e.nph < 0 ? '−$' : '$') + Math.abs(e.nph).toFixed(2) + ' per hands-on hour. ' +
       (pays ? 'The position starts paying at a ' + usdFull(pays) + ' ticket' + (clears ? ' and clears $' + D.scenario.min_hourly_usd + ' an hour from ' + usdFull(clears) : ' but never reaches $' + D.scenario.min_hourly_usd + ' an hour at any ticket') + '.' : 'No ticket up to $100M makes this position pay.') + '</div>' +
-      '<h3>The figure, step by step</h3><div class="tablewrap"><table class="wf">' +
+      '<h3>The figure, step by step</h3>' + waterfall(r) +
+      '<div class="tablewrap"><table class="wf">' +
       wf.map(function (row) { return '<tr><td>' + row[0] + '</td><td class="num">' + row[1] + '</td></tr>'; }).join('') + '</table></div>' +
+      '<h3>How these odds are built</h3><div class="tablewrap"><table>' +
+      '<tr><th>Odds term</th><th class="num">This row</th><th class="num">Coefficient ± SE</th><th class="num">Adds to z</th></tr>' + ob.body + '</table></div>' +
+      '<p class="note">The contributions sum to z = ' + ob.z.toFixed(2) + ', and the logistic curve turns that into the ' + pct(launchOdds(r), 1) + ' above. ' +
+      'The ± is each coefficient\u2019s standard error from the fit\u2019s own information matrix: both kept terms are pinned to several standard errors, so the odds rest on measured effects. ' +
+      'The raw record behind them — launch rates by years listed — is tabled in the evidence on the board page.</p>' +
+      '<h3>The category\u2019s own record</h3>' + categoryBlock(r) +
       '<h3>Nearest priced peers — what the fit said against what the market says</h3><div class="tablewrap"><table>' +
-      '<tr><th>Peer</th><th class="num">TVL</th><th class="num">The fit said</th><th class="num">Market says</th><th class="num">Actual ÷ fit</th></tr>' + peers + '</table></div>' +
-      '<p class="note">The fit misses individual peers by a median of ' + miss(V.loo_miss) + ' leave-one-out — that scatter is exactly what this row\u2019s P25–P75 range is drawn from.</p>' +
+      '<tr><th>Peer</th><th class="num">TVL</th><th class="num">TVL ÷ this row</th><th class="num">The fit said</th><th class="num">Market says</th><th class="num">Actual ÷ fit</th></tr>' + peers + '</table></div>' +
+      '<p class="note">Across these eight nearest peers the fit\u2019s median miss is ' + miss(nearMed) + (sameCat.length ? '; across the ' + sameCat.length + ' priced peers in this row\u2019s own category it is ' + miss(med(sameCat.map(function (p) { return p.mcap_usd / p.pred_usd; }))) : '') +
+      '. Overall the fit misses individual peers by a median of ' + miss(V.loo_miss) + ' leave-one-out — that scatter is exactly what this row\u2019s P25–P75 range is drawn from.</p>' +
       '<h3>The same position at other tickets and shares</h3><div class="tablewrap"><table>' + matrix + '</table></div>' +
       '<h3>The farm plan — ' + r.farm_steps.length + ' steps</h3><ol class="plan">' +
       r.farm_steps.map(function (s) { var p = splitStep(s); return '<li>' + esc(p.body) + (p.cost ? '<span class="stepmeta">Cost: ' + esc(p.cost) + ' · Time: ' + esc(p.time) + '</span>' : '') + '</li>'; }).join('') + '</ol>';
@@ -274,6 +423,8 @@
   }
 
   // ------------------------------------------------------------ model card, live view, footer
+  var zMinOdds = Math.min.apply(null, [[O.years_coef, O.se_years], [O.catshare_coef, O.se_catshare], [O.size_coef, O.se_size], [O.growth_coef, O.se_growth], [O.chains_coef, O.se_chains]]
+    .filter(function (t) { return t[0] !== null; }).map(function (t) { return Math.abs(t[0] / t[1]); }));
   $('#model-card').innerHTML = '<h2>How the number is made</h2>' +
     '<p><b>Launch value.</b> ' + V.peers_n + ' of the snapshot\u2019s tokenised protocols have both a price and a TVL to learn from. ' +
     'On them, ln(market cap) is regressed on candidate terms; the surviving fit prices a launch at <b>' + usdFull(V.base_at_100m_usd) + ' for $100M of TVL</b>, ' +
@@ -281,6 +432,7 @@
     'Held out, it misses by a median of ' + miss(V.wf_miss) + ' walk-forward against ' + miss(V.flat_wf_miss) + ' for the flat peer multiple this model replaces.</p>' +
     '<p><b>Launch odds.</b> A second fit reads the launch record itself: of ' + O.population_n + ' protocols listed at least a year, ' + O.launched_n + ' (' + pct(O.global_rate, 1) + ') have tokens. ' +
     'A logistic fit on years listed and the category\u2019s own launch share scores Brier ' + O.wf_brier.toFixed(3) + ' walk-forward against ' + O.base_wf_brier.toFixed(3) + ' for guessing the base rate every time. ' +
+    'Its kept coefficients are measured, not just signed: each carries a standard error from the fit\u2019s own information matrix, and the least certain of them still sits ' + zMinOdds.toFixed(1) + ' standard errors from zero — the full table is in the evidence above. ' +
     'The raw record by age is tabled above; the fit is that table, smoothed.</p>' +
     '<p><b>The verdict.</b> A rank alone does not say whether farming pays. At the standard scenario — a ' + usdFull(D.scenario.ticket_usd) + ' ticket earning ' + pct(D.scenario.share, 1) + ' of the drop, ' +
     'T-bills at ' + pct(D.scenario.tbill_apr) + ' — a row\u2019s slice of its implied value is charged the farm plan\u2019s own fees and the interest the ticket would have earned parked, over a hold of 30 to 75 days by listing age. ' +
