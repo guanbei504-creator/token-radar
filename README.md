@@ -13,7 +13,10 @@ the odds are a logistic fit on the launch record of every protocol listed at lea
 candidate term joins either fit only if it improves two held-out tests (leave-one-out and
 walk-forward) and keeps its coefficient's sign in at least 90 per cent of bootstrap refits — on
 this snapshot the value ladder kept 1 of 6 terms and the odds ladder 2 of 6, and the rejected
-terms, a slug-length control among them, are published on the dashboard with their scores. Every
+terms, a slug-length control among them, are published on the dashboard with their scores. The
+odds fit's kept coefficients are published with standard errors from the fit's own information
+matrix — years listed 1.650 ± 0.248, category launch share 6.299 ± 0.887 — so a reader can see
+the effects are measured several standard errors from zero, not merely signed. Every
 row also carries a costed verdict: at a standard $5,000 ticket, the depositor's slice of the
 implied value less the farm plan's fees less the Treasury-bill interest forgone, per hands-on
 hour, decides FARM, THIN or SKIP. Every input is a figure in the snapshot; no protocol name is
@@ -38,7 +41,8 @@ market's own market cap — they are the peers the model learns from.
 - `lib/stats.ts` — the deterministic statistics both fits run on: seeded PRNG, OLS, logistic
   regression, quantiles, the board's seal.
 - `dashboard/` — a static page (no network, no framework): sortable and filterable board with
-  live re-priced verdicts, a detail view per protocol with the figure's waterfall and its
+  live re-priced verdicts, a detail view per protocol with the figure's waterfall chart, the
+  odds taken apart term by term with their standard errors, the category's own record and its
   nearest priced peers, the evidence section, and the already-trading view.
 - `screenshots/` — the board, a detail view and a filtered view, as the judge sees them.
 - `vendor/makefun-board.ts` — the kit's dossier library, vendored unchanged.
