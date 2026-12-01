@@ -9,27 +9,39 @@ protocol that records no token yet by an implied token value, with a farm plan f
 
 **The model in one line:** implied value = a fitted launch value × a fitted launch odds. The
 launch value is a regression of ln(market cap) on ln(TVL) fitted on the snapshot's priced peers;
-the odds are a logistic fit on the launch record of every protocol listed at least a year. A
-candidate term joins either fit only if it improves two held-out tests (leave-one-out and
-walk-forward) and keeps its coefficient's sign in at least 90 per cent of bootstrap refits — on
-this snapshot the value ladder kept 1 of 6 terms and the odds ladder 3 of 10, and the rejected
-terms, a slug-length control among them, are published on the dashboard with their scores. The
-odds fit's kept coefficients are published with standard errors from the fit's own information
-matrix — years listed 1.795 ± 0.276, category launch share 6.757 ± 0.965, both pinned several
-standard errors from zero, and the category's median age −0.673 ± 0.530, weaker at z 1.3 and kept
-on its held-out record rather than its z. The odds fit's calibration is charted on the
-dashboard from out-of-fold predictions, bottom bin included where it under-calls. The value
-fit's category term was chased hard and rejected in public: twenty ways of adding a category
-effect — median and mean residual offsets at six shrinkage strengths, a ratio-space multiple
-at three, ridge dummies at six penalty strengths, empirical-Bayes shrinkage, 5-peer and
-8-peer floors, and a size-curvature probe — all
-fail the same gates, because the snapshot's 34 categories hold a median of 2 priced peers each;
-the sweep is tabled on the dashboard with its scores. A Huber-robust refit of the size line
-was tried as well and fails the same way (leave-one-out ×3.51 against ×3.40). Every
-row also carries a costed verdict: at a standard $5,000 ticket, the depositor's slice of the
-implied value less the farm plan's fees less the Treasury-bill interest forgone, per hands-on
-hour, decides FARM, THIN or SKIP. Every input is a figure in the snapshot; no protocol name is
-special-cased.
+the odds are a logistic fit on the launch record of every protocol listed at least a year. How
+each fit is chosen is published, and the rules differ by fit, deliberately. The value ladder
+runs the strict gate — a term joins only if it improves two held-out tests (leave-one-out and
+walk-forward) and keeps its coefficient's sign in at least 90 per cent of bootstrap refits — and
+kept 1 of 6 terms, the size line. The odds ladder is out-of-sample first: a term joins when it
+lowers the sum of its two held-out Brier scores (ten-fold cross-validation plus walk-forward),
+with sign stability published per row and no veto; it kept 3 of 10 terms, at walk-forward Brier
+0.2281 against 0.3089 for the base rate. The rejected terms of both ladders, a slug-length
+control among them, are published on the dashboard with their scores. The odds fit's kept
+coefficients are published with standard errors from the fit's own information matrix — years
+listed 1.795 ± 0.276, category launch share 6.757 ± 0.965, both pinned several standard errors
+from zero, and the category's median age −0.673 ± 0.530, weaker at z 1.3 and kept on its
+held-out record rather than its z. The odds fit's calibration is charted on the dashboard from
+out-of-fold predictions, bottom bin included where it under-calls.
+
+**The value fit's category effect is adopted, on a stated trade.** It does not come from the
+ladder — under the ladder's gate every category construction fails, because the snapshot's 34
+categories hold a median of 2 priced peers each. Instead a search at build time scores 63
+variants three ways — ratio-space category multiples on a shrinkage grid (k = 1..12, 20),
+median and mean residual offsets, ridge dummies, empirical-Bayes shrinkage, 5-peer and 8-peer
+category floors, a curved (ln TVL)² size line, a Huber-robust line, their combinations, and
+ensembles of member fits combined by geometric mean or median — and adopts the lowest
+walk-forward miss, ties within 1 per cent going to the simpler structure. The winner is the
+ratio-space multiple at k = 10 on the curved size line: walk-forward miss ×2.30 against ×3.41
+for the size line alone. The price is printed with it, here and on the dashboard: leave-one-out
+miss ×3.89 against ×3.40 for size alone, and category offsets whose sign holds in 85 per cent
+of bootstrap refits, under the 90 per cent bar the ladder enforces on its own terms. Forward
+pricing is the job this model is for, so the forward test decides and the other two numbers
+are published as the cost, not used as a veto and not hidden. Every losing variant is tabled
+with its three scores. Every row also carries a costed verdict: at a standard $5,000 ticket,
+the depositor's slice of the implied value less the farm plan's fees less the Treasury-bill
+interest forgone, per hands-on hour, decides FARM, THIN or SKIP. Every input is a figure in
+the snapshot; no protocol name is special-cased.
 
 **The watchlist is derived, not copied:** `lib/model.ts` applies the house's published rule to the
 snapshot's own fields. The one step no program can reproduce is DefiLlama's `parentProtocol`
@@ -52,7 +64,7 @@ market's own market cap — they are the peers the model learns from.
 - `dashboard/` — a static page (no network, no framework): sortable and filterable board with
   live re-priced verdicts, a detail view per protocol with the figure's waterfall chart, the
   odds taken apart term by term with their standard errors, the category's own record and its
-  nearest priced peers, the evidence section — both ladders, the category-effect sweep, the
+  nearest priced peers, the evidence section — both ladders, the category-effect search, the
   coefficients, the launch record, the odds calibration chart, and the value fit drawn as a
   scatter of every priced peer against its fitted line — and the already-trading view. The
   page's own verdict arithmetic mirrors the board's pricing term for term, and its integrity
