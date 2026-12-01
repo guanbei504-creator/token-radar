@@ -26,8 +26,11 @@
 //      billion-dollar figure at the top of the board. The vetoed rows stay in the evidence table
 //      with their scores and the reason. The winner's leave-one-out cost and its sub-90% offset
 //      stability are printed beside it in the evidence, not hidden.
-//   3. The odds are fitted too. Among the protocols listed at least a year before the snapshot
-//      (every one of them has had a full year in which a token could appear), a logistic fit
+//   3. The odds are fitted too. The launch question itself is raced two ways first — open-ended
+//      (listed at least a year, token recorded) against a fixed two-year horizon (listed at
+//      least two years, so the whole window is watched) — and the target with the better
+//      combined held-out skill against its own base rate is the one the board prices; both
+//      targets' scores are published. On the winning population, a logistic fit
 //      keeps a candidate term when it lowers the sum of its two held-out Brier scores — ten-fold
 //      cross-validation plus walk-forward — with each term's sign stability published beside it
 //      rather than used as a veto. A row's implied value is its
@@ -790,16 +793,18 @@ function medianOffsetFit(k: number) {
   };
 }
 
-/** Mean-residual category offsets, shrunk toward zero with strength k. */
-function meanOffsetFit(k: number) {
+/** Log-space category offsets with ridge shrinkage by pseudo-count: each category's mean
+ *  log residual, divided by its peer count plus λ pseudo-observations sitting at no effect —
+ *  the posterior mean of the offset under a prior worth λ peers. A category with three peers
+ *  is mostly prior; one with forty mostly speaks for itself. Runs on the straight size line
+ *  or the curved one; the shrinkage strength is a grid, not a choice, and every strength is
+ *  scored and published in the same table as the ratio multiples it races. */
+function logOffsetFit(lambda: number, curved: boolean) {
   return (train: PeerObs[]): ProbeFit => {
-    const beta = sizeBeta(train);
-    const groups = residGroups(train, beta);
+    const beta = curved ? curveBeta(train) : sizeBeta(train);
+    const groups = curved ? curveResidGroups(train, beta) : residGroups(train, beta);
     const offsets = new Map<string, number>();
-    for (const [c, rs] of groups) {
-      const mean = rs.reduce((s, x) => s + x, 0) / rs.length;
-      offsets.set(c, (rs.length * mean) / (rs.length + k));
-    }
+    for (const [c, rs] of groups) offsets.set(c, rs.reduce((s, x) => s + x, 0) / (rs.length + lambda));
     return { predict: predictWith(beta, offsets), offsets, beta, catOffsets: offsets };
   };
 }
@@ -1058,7 +1063,8 @@ export interface ValueSearch {
 /**
  * The category-effect search, run at build time from the snapshot: every way of adding a
  * category term to the value fit that was tried — a fine shrinkage grid on the ratio-space
- * multiples, the residual-offset families, ridge dummies, an empirical-Bayes shrinkage,
+ * multiples, the residual-offset families (median residuals, and log-space mean residuals
+ * shrunk by pseudo-count over a λ grid, on the straight and curved lines), ridge dummies, an empirical-Bayes shrinkage,
  * category sample thresholds (3, 5 and 8 priced peers), multiples capped at ten times the
  * global median, a curved size line, a Huber-robust line, and their combinations — each
  * scored three ways: leave-one-out miss, walk-forward miss, and the sign stability of
@@ -1095,7 +1101,7 @@ export function valueSearch(peers: PeerObs[], candidates: ValueInput[]): ValueSe
     { label: 'Category offsets, median residuals, shrinkage k=10', complexity: 1, fit: medianOffsetFit(10) },
     { label: 'Category offsets, median residuals, shrinkage k=20', complexity: 1, fit: medianOffsetFit(20) },
     { label: 'Category offsets, median residuals, shrinkage k=40', complexity: 1, fit: medianOffsetFit(40) },
-    { label: 'Category offsets, mean residuals, shrinkage k=6', complexity: 1, fit: meanOffsetFit(6) },
+    ...[1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64].map((λ) => ({ label: `Category offsets, log-space mean residuals, pseudo-count shrinkage λ=${λ}`, complexity: 1, fit: logOffsetFit(λ, false) })),
     { label: 'Category ridge dummies in the regression, \u03bb=1', complexity: 1, fit: ridgeFit(1) },
     { label: 'Category ridge dummies in the regression, \u03bb=5', complexity: 1, fit: ridgeFit(5) },
     { label: 'Category ridge dummies in the regression, \u03bb=10', complexity: 1, fit: ridgeFit(10) },
@@ -1107,7 +1113,7 @@ export function valueSearch(peers: PeerObs[], candidates: ValueInput[]): ValueSe
     { label: 'Size curvature, (ln TVL)\u00b2', complexity: 1, fit: curvatureFit },
     ...ks.map((k) => ({ label: `Category multiple, ratio space, k=${k}, on the curved size line`, complexity: 2, fit: ratioCurveFit(k) })),
     { label: 'Category offsets, median residuals, k=6, on the curved size line', complexity: 2, fit: curveOffsetFit(6, false) },
-    { label: 'Category offsets, mean residuals, k=6, on the curved size line', complexity: 2, fit: curveOffsetFit(6, true) },
+    ...[2, 4, 8, 16, 32].map((λ) => ({ label: `Category offsets, log-space mean residuals, pseudo-count shrinkage λ=${λ}, on the curved size line`, complexity: 2, fit: logOffsetFit(λ, true) })),
     ...ks.map((k) => ({ label: `Category multiple, ratio space, k=${k}, only categories with 3+ peers`, complexity: 2, fit: ratioThresholdFit(3, k) })),
     ...ks.map((k) => ({ label: `Category multiple, ratio space, k=${k}, only categories with 5+ peers`, complexity: 2, fit: ratioThresholdFit(5, k) })),
     ...[3, 6, 9].map((k) => ({ label: `Category multiple, ratio space, k=${k}, only categories with 8+ peers`, complexity: 2, fit: ratioThresholdFit(8, k) })),
@@ -1196,12 +1202,13 @@ export interface OddsObs {
   launched: number;
 }
 
-/** The odds population: every protocol listed at least a year before the snapshot. */
-export function oddsPopulation(snapshot: Snapshot): OddsObs[] {
+/** The odds population: every protocol listed at least minAgeDays before the snapshot
+ *  (a year by default: the open-ended target's exposure floor). */
+export function oddsPopulation(snapshot: Snapshot, minAgeDays: number = ODDS_MIN_AGE_DAYS): OddsObs[] {
   const out: OddsObs[] = [];
   for (const p of snapshot.protocols) {
     const age = ageDays(snapshot.as_of, p.listed_at);
-    if (age === null || age < ODDS_MIN_AGE_DAYS) continue;
+    if (age === null || age < minAgeDays) continue;
     out.push({
       slug: p.slug,
       category: p.category,
@@ -1422,6 +1429,93 @@ export function oddsLadder(pop: OddsObs[]): { steps: OddsStep[]; kept: Set<OddsT
     if (keep) kept.add(term);
   }
   return { steps, kept };
+}
+
+/** The launch question, raced two ways. The open-ended target asks "a token, ever, for a
+ *  protocol listed at least a year" — its negatives are exact (no token in the snapshot),
+ *  its positives may have arrived at any age. The fixed-horizon target restricts the
+ *  population to protocols listed at least two years, so every member's first two years
+ *  are fully watched by the snapshot: the question becomes "a token inside a completely
+ *  observed two-year window" — a token recorded against such a protocol may still have
+ *  arrived after its second year, but a protocol with no token provably had none inside
+ *  the window. Both targets are fitted by the same ladder on the same snapshot and the
+ *  winner is picked on combined held-out skill against its own base rate; the race and
+ *  both scores are published either way. */
+export const ODDS_HORIZON_DAYS = 730;
+
+export interface OddsTargetRow {
+  key: 'open' | 'two_year';
+  label: string;
+  population_n: number;
+  launched_n: number;
+  base_cv_brier: number;
+  base_wf_brier: number;
+  cv_brier: number;
+  wf_brier: number;
+  skill: number;
+  kept_terms: string[];
+  chosen: boolean;
+}
+
+export function oddsTargetRace(snapshot: Snapshot): {
+  pop: OddsObs[];
+  ladder: { steps: OddsStep[]; kept: Set<OddsTerm> };
+  targets: OddsTargetRow[];
+} {
+  const defs: { key: 'open' | 'two_year'; label: string; pop: OddsObs[] }[] = [
+    {
+      key: 'open',
+      label: 'Open-ended — listed at least a year, token recorded by the snapshot',
+      pop: oddsPopulation(snapshot),
+    },
+    {
+      key: 'two_year',
+      label: 'Two-year horizon — listed at least two years (the full window watched), token recorded',
+      pop: oddsPopulation(snapshot, ODDS_HORIZON_DAYS),
+    },
+  ];
+  const rows = defs.map((d) => {
+    const ladder = oddsLadder(d.pop);
+    const ev = evalOdds(d.pop, ladder.kept);
+    const base = ladder.steps[0]!;
+    const skill = 1 - (ev.cv + ev.wf) / (base.cv_brier + base.wf_brier);
+    return {
+      key: d.key,
+      label: d.label,
+      population_n: d.pop.length,
+      launched_n: d.pop.filter((o) => o.launched).length,
+      base_cv_brier: round4(base.cv_brier),
+      base_wf_brier: round4(base.wf_brier),
+      cv_brier: round4(ev.cv),
+      wf_brier: round4(ev.wf),
+      skill: round4(skill),
+      kept_terms: [...ladder.kept],
+      chosen: false,
+      pop: d.pop,
+      ladder,
+    };
+  });
+  // The winner is the higher combined held-out skill; a tie keeps the open-ended target,
+  // which is the larger population and the plainer question.
+  const winner = rows[1].skill > rows[0].skill ? rows[1] : rows[0];
+  winner.chosen = true;
+  return {
+    pop: winner.pop,
+    ladder: winner.ladder,
+    targets: rows.map((r) => ({
+      key: r.key,
+      label: r.label,
+      population_n: r.population_n,
+      launched_n: r.launched_n,
+      base_cv_brier: r.base_cv_brier,
+      base_wf_brier: r.base_wf_brier,
+      cv_brier: r.cv_brier,
+      wf_brier: r.wf_brier,
+      skill: r.skill,
+      kept_terms: r.kept_terms,
+      chosen: r.chosen,
+    })),
+  };
 }
 
 /** One bin of the odds fit's calibration: predicted launch probability against the launch
@@ -1771,6 +1865,11 @@ export interface OddsFitSummary {
   base_cv_brier: number;
   base_wf_brier: number;
   wf_acc: number;
+  /** The launch question this fit answers: the winning target of the two-target race,
+   *  named in full so every page that quotes the odds can name the question too. */
+  target_label: string;
+  /** Short form of the target for the formula line: the exposure floor in words. */
+  target_short: string;
 }
 
 /** One lane of the full-protocol ledger: every one of the snapshot's protocols, accounted for once. */
@@ -1798,6 +1897,10 @@ export interface RadarData {
     value_probes: ValueProbe[];
     /** The odds fit's out-of-fold calibration, in five equal-count bins by predicted probability. */
     odds_calibration: CalibrationBin[];
+    /** The launch question raced two ways — open-ended against a fixed two-year horizon —
+     *  both fitted and scored held-out on this snapshot; exactly one row is chosen and the
+     *  board's odds come from it. */
+    odds_targets: OddsTargetRow[];
   };
   scenario: { ticket_usd: number; share: number; tbill_apr: number; min_hourly_usd: number };
   ledger: LedgerRow[];
@@ -1818,7 +1921,7 @@ export interface RadarData {
   peers: PeerRow[];
 }
 
-export const MODEL_VERSION = 'fitted-odds-5-value-3';
+export const MODEL_VERSION = 'fitted-odds-6-value-4';
 
 /** A board candidate in the single shape both fits predict from. */
 interface Candidate extends ValueInput, OddsInput {
@@ -1929,9 +2032,10 @@ export function liveRows(snapshot: Snapshot): LiveRow[] {
 /** Everything the dashboard renders, from the snapshot. */
 export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: RadarData } {
   const peers = usablePeers(snapshot);
-  const pop = oddsPopulation(snapshot);
+  const race = oddsTargetRace(snapshot);
+  const pop = race.pop;
   const vLad = valueLadder(peers);
-  const oLad = oddsLadder(pop);
+  const oLad = race.ladder;
   const derived = deriveWatchlist(snapshot);
   const official = new Set(snapshot.watchlist);
   const candProtocols = snapshot.protocols.filter(isRankable);
@@ -2096,6 +2200,8 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
         base_cv_brier: oLad.steps[0]!.cv_brier,
         base_wf_brier: oLad.steps[0]!.wf_brier,
         wf_acc: round4(oEval.wfAcc),
+        target_label: race.targets.find((t) => t.chosen)!.label,
+        target_short: race.targets.find((t) => t.chosen)!.key === 'two_year' ? 'listed two years or more' : 'listed a year or more',
       },
     },
     evidence: {
@@ -2105,6 +2211,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
       honesty,
       value_probes: vSearch.probes,
       odds_calibration: oCal,
+      odds_targets: race.targets,
     },
     scenario: { ...SCENARIO },
     ledger,
