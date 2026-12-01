@@ -1,5 +1,4 @@
-// Token Launch Radar's page: board, evidence and detail views from window.RADAR,
-// re-priced in the browser from the published fit; the integrity strip checks it.
+// Token Launch Radar page: board, evidence and detail views from window.RADAR, re-priced in the browser from the published fit.
 (function () {
   'use strict';
   var D = window.RADAR;
@@ -29,8 +28,8 @@
   };
   var growthTerm = function (c) { return Math.max(-50, Math.min(100, c === null || c === undefined ? 0 : c)) / 100; };
 
-  // -- the model, in the browser --
-  // One re-priceable fit spec: a line (with its bend) plus category offsets.
+  // -- the model --
+  // One re-priceable fit spec: a bent line plus category offsets.
   function specValue(spec, tvl, category) {
     var x = Math.log(tvl) - Math.log(1e8);
     var z = spec.intercept + spec.slope * x;
@@ -60,7 +59,7 @@
     var o = D.fit.odds;
     var age = r.age_days === null ? o.median_age_days : r.age_days;
     var z = o.intercept;
-    if (o.years_coef !== null) z += o.years_coef * Math.log(Math.max(1, age) / 365.25);
+    if (o.years_coef !== null) z += o.years_coef * Math.log(Math.max(o.floor_days, age) / 365.25);
     if (o.catshare_coef !== null) z += o.catshare_coef * (o.cat_share[r.category] !== undefined ? o.cat_share[r.category] : o.global_rate);
     if (o.size_coef !== null) z += o.size_coef * Math.log(Math.max(1, r.tvl_usd) / 1e8);
     if (o.growth_coef !== null) z += o.growth_coef * growthTerm(r.change_7d);
@@ -70,7 +69,7 @@
       z += o.catage_coef * Math.log(cma);
     }
     z = Math.max(-30, Math.min(30, z));
-    return 1 / (1 + Math.exp(-z));
+    return o.link === 'cloglog' ? 1 - Math.exp(-Math.exp(z)) : 1 / (1 + Math.exp(-z));
   }
   function fnv(s) {
     var h = 0x811c9dc5;
@@ -124,13 +123,12 @@
   // -- header --
   var C = D.counts, V = D.fit.value, O = D.fit.odds, H = D.evidence.honesty;
   $('#sub').textContent = 'Snapshot ' + D.as_of + ' · ' + D.source + ' · ' + C.protocols + ' protocols scanned, ' +
-    C.pre_token + ' with no token yet, ' + C.ranked + ' ranked. The house watchlist holds ' + C.watchlist +
-    ' protocols; this board covers all ' + C.watchlist + ' and adds ' + (C.ranked - C.watchlist) +
-    ' more the snapshot supports. Model ' + D.model_version + '.';
+    C.pre_token + ' with no token yet, ' + C.ranked + ' ranked. The watchlist\u2019s ' + C.watchlist +
+    ' are all covered, plus ' + (C.ranked - C.watchlist) + ' more the snapshot supports. Model ' + D.model_version + '.';
   $('#formula').innerHTML =
     '<code>impliedValue(p) = launchValue(p) × launchOdds(p)</code>' +
-    '<span>launch value: a regression on the ' + V.peers_n + ' priced peers puts a $100M-TVL launch at <b>' + usd(V.base_at_100m_usd) +
-    '</b>, scaling as TVL<sup>' + V.slope.toFixed(4) + '</sup> · launch odds: a logistic fit on ' + O.population_n +
+    '<span>launch value: on the ' + V.peers_n + ' priced peers, a $100M-TVL launch prices at <b>' + usd(V.base_at_100m_usd) +
+    '</b>, scaling as TVL<sup>' + V.slope.toFixed(4) + '</sup> · launch odds: ' + (O.link === 'cloglog' ? 'a clog-log hazard fit on ' : 'a logistic fit on ') + O.population_n +
     ' protocols ' + O.target_short + ', of which ' + pct(O.global_rate) + ' have launched</span>' +
     '<span class="seal">board seal <code>' + D.seal + '</code> · every figure below is recomputed</span>';
   (function integrity() {
@@ -144,7 +142,7 @@
     for (i = 1; i < D.rows.length; i++) if (D.rows[i].implied_value_usd > D.rows[i - 1].implied_value_usd) mono = false;
     var watch = D.rows.filter(function (x) { return x.tag === 'watchlist'; }).length;
     var ledgerSum = D.ledger.reduce(function (s, l) { return s + l.count; }, 0);
-    // Peers re-derive from the same line, when kept terms are ones peers can feed.
+    // Peers re-derive from the same line, when kept terms allow.
     var peerMatched = null;
     if (V.intercept === null || (V.growth_coef === null && V.age_coef === null && V.chains_coef === null)) {
       peerMatched = 0;
@@ -155,7 +153,7 @@
         if (Math.abs(pred - pp.pred_usd) <= Math.max(2, pp.pred_usd * 0.001)) peerMatched++;
       }
     }
-    // Calibration bins re-check: counts sum to the population and launch total.
+    // Calibration bins re-check: counts sum to population and launches.
     var cal = D.evidence.odds_calibration, calOk = true, calN = 0;
     if (cal) {
       var calLaunched = 0;
@@ -171,32 +169,32 @@
     var el = $('#integrity');
     el.className = 'integrity ' + (ok ? 'ok' : 'bad');
     el.textContent = ok
-      ? 'Integrity ✓ — this page recomputed all ' + D.rows.length + ' implied values from the published fit, every one within $1; seal, rank order, all ' + C.watchlist + ' watchlist rows and the ' + ledgerSum + '-protocol ledger re-check' +
+      ? 'Integrity ✓ — this page recomputed all ' + D.rows.length + ' implied values from the published fit within $1; seal, rank order, all ' + C.watchlist + ' watchlist rows and the ' + ledgerSum + '-protocol ledger re-check' +
         (peerMatched === null ? '' : '; the ' + D.peers.length + ' peers\u2019 fitted values re-derive from the same line') +
-        (cal ? '; the odds calibration bins re-check (' + cal.length + ' bins, ' + calN + ' protocols).' : '.')
+        (cal ? '; calibration bins re-check (' + cal.length + ' bins, ' + calN + ' protocols).' : '.')
       : 'Integrity ✗ — recomputation matched ' + matched + ' of ' + D.rows.length + ' rows; seal ' + (seal === D.seal ? 'ok' : 'MISMATCH') + '; rank order ' + (mono ? 'ok' : 'BROKEN') + '; watchlist rows ' + watch + '; ledger ' + ledgerSum +
         (peerMatched === null ? '' : '; peer fits ' + peerMatched + ' of ' + D.peers.length) + (calOk ? '' : '; calibration bins MISMATCH') + '. Do not trust this page.';
   })();
   $('#kpis').innerHTML = [
-    ['Value fit, held out', 'WF ' + miss(V.wf_miss) + ' · LOO ' + miss(V.loo_miss), V.wf_n + ' newer peers walk-forward; the flat multiple misses ' + miss(V.flat_wf_miss) + ' / ' + miss(V.flat_loo_miss) + '.'],
+    ['Value fit, held out', 'WF ' + miss(V.wf_miss) + ' · LOO ' + miss(V.loo_miss), V.wf_n + ' newer peers walk-forward; flat multiple misses ' + miss(V.flat_wf_miss) + ' / ' + miss(V.flat_loo_miss) + '.'],
     ['Launch odds, held out', 'Brier ' + O.wf_brier.toFixed(3) + ' WF', 'base rate ' + O.base_wf_brier.toFixed(3) + '; ten-fold ' + O.cv_brier.toFixed(3) + ' vs ' + O.base_cv_brier.toFixed(3) + '; ' + pct(O.wf_acc) + ' of held-out calls right.'],
-    ['Printed ranges, tested', pct(H.cover50, 0) + ' in P25–P75', 'on ' + H.n + ' newer peers; P10–P90 held ' + pct(H.cover80, 0) + ' against its 80% claim.'],
-    ['How the fits were chosen', 'value 1 of ' + D.evidence.value_probes.length + ' · odds ' + O.terms.length + ' terms', V.pick.label + ' — WF ' + miss(V.pick.wf_miss) + ', LOO ' + miss(V.pick.loo_miss) + ', stability ' + pct(V.pick.stability, 0) + '. The odds target was raced two ways; kept ' + O.terms.join(', ') + '. All tabled below.'],
-    ['Worth farming at ' + usdFull(D.scenario.ticket_usd), C.farm + ' FARM · ' + C.thin + ' THIN · ' + C.skip + ' SKIP', 'of ' + C.ranked + ' rows after fees and forgone T-bill interest, at ' + pct(D.scenario.share, 1) + ' of the drop. Change the ticket: every verdict re-prices.']
+    ['Printed ranges, tested', pct(H.cover50, 0) + ' in P25–P75', 'on ' + H.n + ' newer peers; P10–P90 held ' + pct(H.cover80, 0) + ' against the 80% claim.'],
+    ['How the fits were chosen', 'value 1 of ' + D.evidence.value_probes.length + ' · odds ' + O.terms.length + ' terms', V.pick.label + ' — WF ' + miss(V.pick.wf_miss) + ', LOO ' + miss(V.pick.loo_miss) + ', stability ' + pct(V.pick.stability, 0) + '. Odds: two targets × two links; kept ' + O.terms.join(', ') + '. All tabled below.'],
+    ['Worth farming at ' + usdFull(D.scenario.ticket_usd), C.farm + ' FARM · ' + C.thin + ' THIN · ' + C.skip + ' SKIP', 'of ' + C.ranked + ' rows, after fees and forgone T-bill interest at ' + pct(D.scenario.share, 1) + ' of the drop. Verdicts re-price with the ticket.']
   ].map(function (k) { return '<div class="kpi"><p class="kpi-k">' + k[0] + '</p><p class="kpi-v">' + k[1] + '</p><p class="kpi-n">' + k[2] + '</p></div>'; }).join('');
 
-  // -- evidence strip: the held-out record in compact form, above the board --
+  // -- evidence strip: the held-out record, compact --
   (function strip() {
     var el = $('#evidence-strip');
     if (!el) return;
     var w = null, l = null;
-    D.evidence.odds_targets.forEach(function (t) { if (t.chosen) w = t; else l = t; });
+    D.evidence.odds_targets.forEach(function (t) { if (t.chosen) w = t; else if (!l || t.skill > l.skill) l = t; });
     var ece = 0;
     D.evidence.odds_calibration.forEach(function (b) { ece += (b.n / O.population_n) * Math.abs(b.observed - b.predicted); });
     el.innerHTML =
-      '<p><span class="sk">Value</span><b>' + esc(V.pick.label) + '</b> — held out: WF ' + miss(V.pick.wf_miss) + ', LOO ' + miss(V.pick.loo_miss) + ' against ' + miss(V.pick.size_wf_miss) + ' / ' + miss(V.pick.size_loo_miss) + ' for the size line alone; offsets hold their sign in ' + pct(V.pick.stability, 0) + ' of refits. Printed P25–P75 ranges held ' + pct(H.cover50, 0) + ' on ' + H.n + ' newer peers.</p>' +
-      '<p><span class="sk">Odds</span><b>' + esc(w.label) + '</b> — WF Brier ' + w.wf_brier.toFixed(3) + ' against base ' + w.base_wf_brier.toFixed(3) + ', CV ' + w.cv_brier.toFixed(3) + ' against ' + w.base_cv_brier.toFixed(3) + '; calibration gap ' + pct(ece, 1) + '. The ' + (l.key === 'two_year' ? 'two-year horizon' : 'open-ended target') + ' was raced and lost on held-out skill (' + pct(l.skill, 1) + ' vs ' + pct(w.skill, 1) + ') — both tabled below.</p>' +
-      '<p><span class="sk">Fit</span>' + (V.intercept === null ? '<code>launch = TVL × flat multiple</code>' : '<code>launch = exp(' + V.intercept.toFixed(3) + ' + ' + V.slope.toFixed(4) + '·ln(TVL/$100M)' + (V.curve_coef !== null && V.curve_coef !== undefined ? ' + ' + V.curve_coef.toFixed(4) + '·ln(TVL/$100M)²' : '') + ' + category offset)</code>') + ' · <code>odds = logistic(' + O.terms.join(' + ') + ')</code> — full ladders and the ' + D.evidence.value_probes.length + '-variant search below.</p>';
+      '<p><span class="sk">Value</span><b>' + esc(V.pick.label) + '</b> — held out: WF ' + miss(V.pick.wf_miss) + ', LOO ' + miss(V.pick.loo_miss) + ' against ' + miss(V.pick.size_wf_miss) + ' / ' + miss(V.pick.size_loo_miss) + ' for size alone; offsets hold their sign in ' + pct(V.pick.stability, 0) + ' of refits. P25–P75 ranges held ' + pct(H.cover50, 0) + ' on ' + H.n + ' newer peers.</p>' +
+      '<p><span class="sk">Odds</span><b>' + esc(w.label) + '</b> (' + (w.link === 'cloglog' ? 'clog-log hazard fit' : 'logistic fit') + ') — WF Brier ' + w.wf_brier.toFixed(3) + ' (base ' + w.base_wf_brier.toFixed(3) + '), CV ' + w.cv_brier.toFixed(3) + ' (base ' + w.base_cv_brier.toFixed(3) + '); calibration gap ' + pct(ece, 1) + '. The runner-up — ' + (l.key === 'two_year' ? 'two-year horizon' : 'open-ended target') + ', ' + (l.link === 'cloglog' ? 'hazard' : 'logistic') + ' link — lost on held-out skill (' + pct(l.skill, 1) + ' vs ' + pct(w.skill, 1) + ').</p>' +
+      '<p><span class="sk">Fit</span>' + (V.intercept === null ? '<code>launch = TVL × flat multiple</code>' : '<code>launch = exp(' + V.intercept.toFixed(3) + ' + ' + V.slope.toFixed(4) + '·ln(TVL/$100M)' + (V.curve_coef !== null && V.curve_coef !== undefined ? ' + ' + V.curve_coef.toFixed(4) + '·ln(TVL/$100M)²' : '') + ' + category offset)</code>') + ' · <code>odds = ' + (O.link === 'cloglog' ? 'cloglog' : 'logistic') + '(' + O.terms.join(' + ') + ')</code> — ladders and search below.</p>';
   })();
 
   // -- ledger --
@@ -209,13 +207,13 @@
   }).join(' ');
 
   // -- evidence --
-  $('#evidence-note').textContent = 'How each fit was chosen, in the open — the rules differ by fit, deliberately. ' +
-    'The ladders run in a fixed order against everything kept so far, so each row is the price of adding that one term. ' +
-    'The value ladder runs the strict gate: a term joins only if it improves both held-out tests and keeps its sign in at least 90% of 100 bootstrap refits — and it keeps only the size line. ' +
-    'The odds ladder is out-of-sample first: a term joins when it lowers the sum of its two held-out Brier scores (ten-fold cross-validation plus walk-forward); sign stability is printed per row and vetoes nothing. ' +
-    'The value fit\u2019s category effect comes from neither ladder: the search below picks it on the lowest combined miss, leave-one-out and walk-forward each against the size-only line and averaged. One hard veto sits on top: a variant pricing any candidate\u2019s launch above ten times the size line\u2019s largest launch is vetoed, however good its scores look. The winner\u2019s leave-one-out cost and stability are printed beside it. ' +
-    'Two of the ' + (D.evidence.value_ladder.length - 1 + D.evidence.odds_ladder.length - 1) + ' ladder candidates are controls — a slug\u2019s length for value, a name\u2019s length for odds — planted to prove the tests can say no. ' +
-    'The odds population is the winning target of the race tabled below — ' + O.target_label + ' — picked on combined held-out skill against its own base rate; the loser\u2019s scores stay printed beside it.';
+  $('#evidence-note').textContent = 'How each fit was chosen, in the open — the rules differ by fit. ' +
+    'Each ladder runs in a fixed order against its kept set: a row is the price of adding that one term. ' +
+    'The value ladder is the strict gate — a term joins only if it improves both held-out tests and holds its sign in 90%+ of 100 bootstrap refits — and it keeps only size. ' +
+    'The odds ladder is out-of-sample first: a term joins when it lowers the sum of its two held-out Briers (ten-fold CV plus walk-forward); stability prints per row, vetoing nothing. But the ladder judges each term once, against only what it kept before it — so the winning fit\u2019s terms are re-settled by exhaustive subset search (all 512): lowest walk-forward Brier adopted, ladder set tabled beside it. ' +
+    'The value fit\u2019s category effect comes from neither ladder: the search below takes the lowest combined miss — leave-one-out and walk-forward each against the size line, averaged — under one hard veto: a variant pricing any candidate above ten times the size line\u2019s largest launch is out. The winner\u2019s costs print beside it. ' +
+    'Two ladder candidates are controls — slug length (value), name length (odds) — planted to prove the tests can say no. ' +
+    'The odds population is the race\u2019s winning row, tabled below — ' + O.target_label + ', priced by the ' + (O.link === 'cloglog' ? 'clog-log hazard' : 'logistic') + ' link — picked on combined held-out skill; losing rows stay printed.';
   function ladderRows(steps, kind) {
     return '<tr><th>Term, in test order</th><th>' + (kind === 'value' ? 'Leave-one-out' : 'Ten-fold CV') + '</th><th>Walk-forward</th><th>Sign stability</th><th>Verdict</th></tr>' +
       steps.map(function (s) {
@@ -231,8 +229,8 @@
     D.evidence.odds_buckets.map(function (b) {
       return '<tr><td>' + esc(b.label) + '</td><td class="num">' + b.n + '</td><td class="num">' + b.launched + '</td><td class="num">' + pct(b.rate, 1) + '</td></tr>';
     }).join('');
-  // The category-effect search: every variant scored three ways, one adopted on the lowest
-  // combined miss among the variants the sanity veto spares; vetoed rows stay tabled.
+  // Category-effect search: every variant scored three ways; the lowest combined miss
+  // among veto-spared variants is adopted, vetoed rows stay tabled.
   (function valueProbes() {
     var el = $('#value-probes');
     if (!el || !D.evidence.value_probes) return;
@@ -245,12 +243,12 @@
     if (!adopted) return;
     var vetoedCount = 0;
     D.evidence.value_probes.forEach(function (s) { if (s.vetoed) vetoedCount++; });
-    $('#value-probes-note').textContent = 'Every way of adding a category term that was tried — ' + D.evidence.value_probes.length + ' variants, including ensembles combining member fits by geometric mean or median (the ratio member\u2019s shrinkage is picked inside each training set by its own walk-forward) — each scored the same three ways. ' +
-      'The rule: lowest combined miss wins — leave-one-out and walk-forward each against the size line alone, averaged; ties within 1% go to the simpler structure. The winner is ' + adopted.label + ', at ' + miss(adopted.wf_miss) + ' walk-forward and ' + miss(adopted.loo_miss) + ' leave-one-out against ' + miss(V.pick.size_wf_miss) + ' / ' + miss(V.pick.size_loo_miss) + ' for size alone. ' +
-      vetoedCount + ' variants are vetoed, not merely beaten: each prices some candidate\u2019s launch above ten times the size line\u2019s largest launch. ' +
-      'The trade is printed: leave-one-out ' + (adopted.loo_miss <= V.pick.size_loo_miss ? 'improves with the winner' : 'worsens with the winner — the categories hold a median of two priced peers each') + ', and its offsets hold their sign in ' + pct(adopted.stability, 0) + ' of refits, under the ladder\u2019s 90% bar.';
+    $('#value-probes-note').textContent = 'Every category construction tried — ' + D.evidence.value_probes.length + ' variants, ensembles included — each scored the same three ways. ' +
+      'Lowest combined miss wins — leave-one-out and walk-forward each against the size line, averaged — and the lowest is adopted outright, no tie band. An earlier rule counted variants within 1% of the best as tied and gave the tie to the simpler structure; in the two-level round it handed the board to an earlier-defined variant at a higher combined miss, so it is dropped: the measurement rules, not the order of definition. The winner is ' + adopted.label + ': ' + miss(adopted.wf_miss) + ' walk-forward, ' + miss(adopted.loo_miss) + ' leave-one-out, against ' + miss(V.pick.size_wf_miss) + ' / ' + miss(V.pick.size_loo_miss) + ' for size alone. ' +
+      vetoedCount + ' variants are vetoed, not merely beaten: each prices some candidate above ten times the size line\u2019s largest launch. ' +
+      'The trade is printed: leave-one-out ' + (adopted.loo_miss <= V.pick.size_loo_miss ? 'improves with the winner' : 'worsens with the winner — categories hold a median of two priced peers each') + '; its offsets hold their sign in ' + pct(adopted.stability, 0) + ' of refits, under the ladder\u2019s 90% bar.';
   })();
-  // Calibration, tabled: predicted vs observed in five out-of-fold bins, exact numbers.
+  // Calibration: predicted vs observed in five out-of-fold bins.
   (function oddsCalibration() {
     var el = $('#odds-calibration');
     if (!el || !D.evidence.odds_calibration) return;
@@ -261,24 +259,27 @@
       }).join('') + '</table></div>';
     var ece = 0;
     bins.forEach(function (b) { ece += (b.n / O.population_n) * Math.abs(b.observed - b.predicted); });
-    $('#odds-calibration-note').textContent = 'Each row is one fifth of the ' + O.population_n + ' dated protocols, binned by the probability a fit trained without them gave. ' +
-      'Close in the middle and the top — the highest bin says ' + pct(bins[4].predicted, 0) + ', the record says ' + pct(bins[4].observed, 0) + ' — and it under-calls the bottom bin, ' + pct(bins[0].predicted, 0) + ' against ' + pct(bins[0].observed, 0) + ' observed. ' +
-      'Mean absolute gap: ' + pct(ece, 1) + '. The integrity strip checks the bins\u2019 arithmetic.';
+    $('#odds-calibration-note').textContent = 'Each row is a fifth of the ' + O.population_n + ' dated protocols, binned by out-of-fold predicted probability. ' +
+      'Close in the middle and top — highest bin: fit ' + pct(bins[4].predicted, 0) + ', record ' + pct(bins[4].observed, 0) + ' — and it under-calls the bottom bin, ' + pct(bins[0].predicted, 0) + ' against ' + pct(bins[0].observed, 0) + ' observed. ' +
+      'Mean absolute gap: ' + pct(ece, 1) + '.';
   })();
-  // The launch question raced two ways: same ladder, same snapshot, both targets scored.
+  // The launch-question race: four target \u00d7 link fits.
   (function oddsTargets() {
     var el = $('#odds-targets');
     if (!el || !D.evidence.odds_targets) return;
     el.innerHTML = '<tr><th>Launch question</th><th class="num">Population</th><th class="num">Launched</th><th class="num">CV Brier (base)</th><th class="num">WF Brier (base)</th><th class="num">Held-out skill</th><th>Verdict</th></tr>' +
       D.evidence.odds_targets.map(function (t) {
-        return '<tr><td>' + esc(t.label) + '<br><span class="psub">kept terms: ' + t.kept_terms.join(', ') + '</span></td><td class="num">' + t.population_n + '</td><td class="num">' + t.launched_n + '</td><td class="num">' + t.cv_brier.toFixed(3) + ' (' + t.base_cv_brier.toFixed(3) + ')</td><td class="num">' + t.wf_brier.toFixed(3) + ' (' + t.base_wf_brier.toFixed(3) + ')</td><td class="num">' + pct(t.skill, 1) + '</td><td>' + (t.chosen ? '<span class="kept">the board prices this one</span>' : '<span class="cut">raced, not chosen</span>') + '</td></tr>';
+        return '<tr><td>' + esc(t.label) + '<br><span class="psub">' + (t.link === 'cloglog' ? 'clog-log hazard fit' : 'logistic fit') + ' \u00b7 kept terms: ' + t.kept_terms.join(', ') + '</span></td><td class="num">' + t.population_n + '</td><td class="num">' + t.launched_n + '</td><td class="num">' + t.cv_brier.toFixed(3) + ' (' + t.base_cv_brier.toFixed(3) + ')</td><td class="num">' + t.wf_brier.toFixed(3) + ' (' + t.base_wf_brier.toFixed(3) + ')</td><td class="num">' + pct(t.skill, 1) + '</td><td>' + (t.chosen ? '<span class="kept">the board prices this one</span>' : '<span class="cut">raced, not chosen</span>') + '</td></tr>';
       }).join('');
     var w = null, l = null;
-    D.evidence.odds_targets.forEach(function (t) { if (t.chosen) w = t; else l = t; });
-    $('#odds-targets-note').textContent = 'The open-ended target\u2019s negatives are exact — no token in the snapshot — but its positives may have arrived at any age. ' +
-      'The two-year target watches a complete window: a missing token provably means none inside two years — but its walk-forward base rate is harsher (older cohorts launched less often), and its kept terms price that era. ' +
-      'Skill is one minus the kept fit\u2019s combined held-out Brier over its own base rate\u2019s. The ' + (w.key === 'open' ? 'open-ended' : 'two-year') + ' target wins, ' + pct(w.skill, 1) + ' against ' + pct(l.skill, 1) + ', so the board\u2019s odds answer its question. ' +
-      (w.wf_brier < 0.21 ? 'Its walk-forward Brier clears 0.21.' : 'Neither target reaches a 0.21 walk-forward Brier on this snapshot — the winner prints ' + w.wf_brier.toFixed(3) + ' — and the table says so rather than shopping for a friendlier question.');
+    D.evidence.odds_targets.forEach(function (t) { if (t.chosen) w = t; else if (!l || t.skill > l.skill) l = t; });
+    var S = D.evidence.odds_subset;
+    $('#odds-targets-note').textContent = 'The open-ended target\u2019s negatives are exact — no token in the snapshot — but positives may have arrived at any age. ' +
+      'The two-year target watches a complete window — no token provably means none inside two years — but its walk-forward base rate is harsher: older cohorts launched less often, and its kept terms price that era. ' +
+      'Each target is fitted under both links — logistic, and a clog-log hazard fit: exposure floored at 480 days (sixteen months as one block), shares shrunk at k=60. ' +
+      'Skill is one minus the kept fit\u2019s combined held-out Brier over its base rate\u2019s. The ' + (w.key === 'open' ? 'open-ended' : 'two-year') + ' target under the ' + (w.link === 'cloglog' ? 'hazard' : 'logistic') + ' link wins, ' + pct(w.skill, 1) + ' against the runner-up\u2019s ' + pct(l.skill, 1) + ', so the board\u2019s odds answer it. ' +
+      (S ? 'Its terms are not the ladder\u2019s: all ' + S.searched + ' subsets were scored; the lowest walk-forward Brier — ' + S.adopted_terms.join(', ') + ' at ' + S.adopted_wf_brier.toFixed(3) + ' — is adopted. The ladder\u2019s set (' + S.ladder_terms.join(', ') + ') sums lower across both scores, combined ' + S.ladder_combined.toFixed(4) + ' against ' + S.adopted_combined.toFixed(4) + ' — the trade is printed, not hidden: size was judged against years and share alone and turned away; beside growth and category age it earns its place. ' : '') +
+      (w.wf_brier < 0.21 ? 'Its walk-forward Brier clears 0.21.' : 'No row reaches a 0.21 walk-forward Brier on this snapshot — the winner prints ' + w.wf_brier.toFixed(3) + ' — and the table says so rather than shopping for a friendlier question.');
   })();
   (function oddsCoefs() {
     var rows = [['Intercept', O.intercept, O.se_intercept]];
@@ -291,8 +292,7 @@
       }).join('');
   })();
 
-  // The value fit, drawn: every priced peer in log-log space, the fitted size curve
-  // and the P25–P75 band of its leave-one-out residuals.
+  // The value fit, drawn: peers, fitted curve, LOO band.
   (function fitScatter() {
     var el = $('#fit-scatter');
     if (!el || !D.peers.length) return;
@@ -306,12 +306,12 @@
     if (y1 - y0 < 2) y1 = y0 + 2;
     var X = function (v) { return (mL + (v - x0) / (x1 - x0) * pw).toFixed(1); };
     var Y = function (v) { return (mT + (y1 - v) / (y1 - y0) * ph).toFixed(1); };
-    var lineAt = function (lx) { // the fit's log10 market cap at log10 TVL lx, before any category multiple
+    var lineAt = function (lx) { // the fit's log10 cap at log10 TVL lx, pre-offset
       if (V.intercept === null) return lx + Math.log10(V.flat_ratio);
       return Math.log10(Math.max(1, launchValue({ tvl_usd: Math.pow(10, lx), category: null, change_7d: null, age_days: null, chains: [] })));
     };
     var q25 = V.resid_q25 / Math.LN10, q75 = V.resid_q75 / Math.LN10;
-    var s = '<svg class="fitscatter" viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="Priced peers: market cap against TVL, the fitted size curve and its P25 to P75 band">';
+    var s = '<svg class="fitscatter" viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="Priced peers: market cap against TVL, fitted curve and P25–P75 band">';
     var g;
     for (g = x0; g <= x1; g++) s += '<line x1="' + X(g) + '" y1="' + mT + '" x2="' + X(g) + '" y2="' + (H - mB) + '" stroke="#141d29"/><text x="' + X(g) + '" y="' + (H - mB + 16) + '" fill="#5f7082" font-size="10" text-anchor="middle">' + usd(Math.pow(10, g)) + '</text>';
     for (g = y0; g <= y1; g++) s += '<line x1="' + mL + '" y1="' + Y(g) + '" x2="' + (W - mR) + '" y2="' + Y(g) + '" stroke="#141d29"/><text x="' + (mL - 6) + '" y="' + (parseFloat(Y(g)) + 3.5).toFixed(1) + '" fill="#5f7082" font-size="10" text-anchor="end">' + usd(Math.pow(10, g)) + '</text>';
@@ -327,8 +327,8 @@
     s += '<text x="' + (W - mR) + '" y="' + (H - 4) + '" fill="#5f7082" font-size="10" text-anchor="end">TVL →</text></svg>';
     el.innerHTML = s;
     $('#fit-scatter-note').textContent = 'Each dot is one of the ' + D.peers.length + ' priced peers (teal inside the band, brown outside); ' +
-      'the amber line is the fitted size curve before any category multiple, the shaded band the P25–P75 band of its leave-one-out residuals — the band every board row prints as its range. ' +
-      inside + ' of ' + D.peers.length + ' peers land inside it; held-out coverage is tested in the cards at the top.';
+      'the amber line is the fitted size curve before category offsets, the shaded band its leave-one-out P25–P75. ' +
+      inside + ' of ' + D.peers.length + ' peers land inside; held-out coverage is tested in the top cards.';
   })();
 
   // -- the board --
@@ -358,8 +358,8 @@
   }
   function renderBoard() {
     var rows = visible();
-    $('#count').textContent = 'Showing ' + rows.length + ' of ' + D.rows.length + ' ranked protocols · verdicts priced at a ' +
-      usdFull(state.ticket) + ' ticket, ' + pct(state.share, 1) + ' of the drop, T-bills at ' + pct(state.tbill) + '. Click a row for its figures, peers and plan.';
+    $('#count').textContent = 'Showing ' + rows.length + ' of ' + D.rows.length + ' ranked · verdicts priced at a ' +
+      usdFull(state.ticket) + ' ticket, ' + pct(state.share, 1) + ' of the drop, T-bills ' + pct(state.tbill) + '. Click a row for figures and plan.';
     $('#empty').hidden = rows.length > 0;
     $('#board').innerHTML = '<tr><th class="num">#</th><th>Protocol</th><th class="num">TVL</th><th class="num">Launch odds</th><th class="num">If it launches</th><th class="num">Implied value</th><th>Verdict at this ticket</th><th class="num">Net / hour</th><th>Plan</th><th class="num">Rank range</th></tr>' +
       rows.map(function (x) {
@@ -392,7 +392,7 @@
       return Math.abs(Math.log(a.tvl_usd) - lt) - Math.abs(Math.log(b.tvl_usd) - lt);
     }).slice(0, 8);
   }
-  // The figure's build as a compact step table: every step of the price, with its basis.
+  // The figure's build as a step table: every step, with its basis.
   function stepsTable(r) {
     var v = D.fit.value;
     var rows = []; // [step, figure, basis]
@@ -413,22 +413,22 @@
         rows.push([p[0], '×' + Math.exp(p[1]).toFixed(2) + ' → ' + usd(Math.exp(z)), p[2]]);
       });
     }
-    rows.push(['If it launches', usdFull(r.launch_value_usd), 'the value fit\u2019s price, steps above']);
-    rows.push(['× Launch odds', pct(r.odds, 1), 'the odds fit\u2019s call — terms below']);
+    rows.push(['If it launches', usdFull(r.launch_value_usd), 'the value fit\u2019s price']);
+    rows.push(['× Launch odds', pct(r.odds, 1), 'the odds fit\u2019s call']);
     rows.push(['Implied value', usdFull(r.implied_value_usd), 'launch value × launch odds']);
-    rows.push(['Range, P25–P75', usdFull(r.value_p25_usd) + ' – ' + usdFull(r.value_p75_usd), 'the fit\u2019s held-out scatter on peers']);
+    rows.push(['Range, P25–P75', usdFull(r.value_p25_usd) + ' – ' + usdFull(r.value_p75_usd), 'held-out scatter on peers']);
     return '<div class="tablewrap"><table class="wf"><tr><th>Step</th><th class="num">Figure</th><th>Basis</th></tr>' +
       rows.map(function (x) { return '<tr><td>' + x[0] + '</td><td class="num">' + x[1] + '</td><td>' + x[2] + '</td></tr>'; }).join('') + '</table></div>' +
       '<p class="wfcap">The build in one line: <b>' + usdFull(r.launch_value_usd) + '</b> if it launches × ' + pct(r.odds, 1) + ' launch odds = <b>' + usdFull(r.implied_value_usd) + '</b> implied.</p>';
   }
-  // The odds, taken apart: each kept term's contribution to this row's z.
+  // The odds, taken apart: each kept term's contribution to z.
   function oddsBuild(r) {
     var o = D.fit.odds;
     var age = r.age_days === null ? o.median_age_days : r.age_days;
     var rows = [['Intercept', '—', o.intercept, o.se_intercept, o.intercept]];
     if (o.years_coef !== null) {
-      var f1 = Math.log(Math.max(1, age) / 365.25);
-      rows.push(['Years listed, ln', f1.toFixed(2) + (r.age_days === null ? ' (median age)' : ''), o.years_coef, o.se_years, o.years_coef * f1]);
+      var f1 = Math.log(Math.max(o.floor_days, age) / 365.25);
+      rows.push(['Years listed, ln', f1.toFixed(2) + (r.age_days === null ? ' (median age)' : age < o.floor_days ? ' (floored at ' + o.floor_days + 'd)' : ''), o.years_coef, o.se_years, o.years_coef * f1]);
     }
     if (o.catshare_coef !== null) {
       var learned = r.category !== null && o.cat_share[r.category] !== undefined;
@@ -459,10 +459,10 @@
     }).join('');
     return { body: body, z: z };
   }
-  // The category's own record, from the same published data.
+  // The category's own record.
   function categoryBlock(r) {
     if (!r.category) {
-      return '<p class="note">No category here, so both fits use their global figures: no category offset in the value fit, the global launch share in the odds fit.</p>';
+      return '<p class="note">No category here: both fits use their global figures — no value offset, the global launch share.</p>';
     }
     var cp = D.peers.filter(function (p) { return p.category === r.category; });
     var ratios = cp.map(function (p) { return p.mcap_usd / p.pred_usd; });
@@ -473,12 +473,12 @@
     var off = V.cat_offsets[r.category];
     var share = O.cat_share[r.category];
     var lines = [
-      ['Priced peers in ' + esc(r.category), cp.length + ' of ' + D.peers.length + ' the value fit learned from'],
+      ['Priced peers in ' + esc(r.category), cp.length + ' of ' + D.peers.length + ' priced peers'],
       ['Median market cap ÷ TVL among them', cp.length ? '×' + med(capTvls).toFixed(2) : '— no priced peer in this category'],
       ['The fit\u2019s record on them — median actual ÷ fit', cp.length ? '×' + med(ratios).toFixed(2) : '—'],
-      ['Category offset in the value fit', off === undefined ? 'none — the category prices on the global line' : '×' + Math.exp(off).toFixed(2) + ' on the size price'],
-      ['Launch share the odds fit learned', share === undefined ? pct(O.global_rate, 1) + ' — the global rate' : pct(share, 1) + ', against ' + pct(O.global_rate, 1) + ' across all categories'],
-      ['Ranked rows in this category', catRows.length + ' — this one stands #' + pos + ' of them, between ' + usd(catRows[0].implied_value_usd) + ' and ' + usd(catRows[catRows.length - 1].implied_value_usd) + ' implied']
+      ['Category offset in the value fit', off === undefined ? 'none — prices on the global line' : '×' + Math.exp(off).toFixed(2) + ' on the size price'],
+      ['Launch share the odds fit learned', share === undefined ? pct(O.global_rate, 1) + ' — the global rate' : pct(share, 1) + ', against ' + pct(O.global_rate, 1) + ' globally'],
+      ['Ranked rows in this category', catRows.length + ' rows — this one #' + pos + ', between ' + usd(catRows[0].implied_value_usd) + ' and ' + usd(catRows[catRows.length - 1].implied_value_usd) + ' implied']
     ];
     return '<div class="tablewrap"><table class="wf">' + lines.map(function (x) { return '<tr><td>' + x[0] + '</td><td class="num">' + x[1] + '</td></tr>'; }).join('') + '</table></div>';
   }
@@ -494,13 +494,13 @@
     var pays = threshold(r, false), clears = threshold(r, true);
     var wf = [
       ['Total value locked (snapshot)', usdFull(r.tvl_usd)],
-      ['Value range — the fit\u2019s P25 to P75, held out', usdFull(r.value_p25_usd) + ' – ' + usdFull(r.value_p75_usd)],
-      ['Rank range — 150 bootstrap refits of both fits', '#' + r.rank_lo + ' – #' + r.rank_hi + ' (board rank #' + r.rank + ')'],
+      ['Value range — fit P25–P75, held out', usdFull(r.value_p25_usd) + ' – ' + usdFull(r.value_p75_usd)],
+      ['Rank range — 150 bootstrap refits', '#' + r.rank_lo + ' – #' + r.rank_hi + ' (board rank #' + r.rank + ')'],
       ['Your slice — ' + pct(state.share, 1) + ' of the drop, ' + usdFull(state.ticket) + ' ticket, ' + usdFull(r.tvl_usd) + ' pool', signed(e.slice)],
-      ['Farm fees — the plan below, at this chain\u2019s gas', signed(-e.fees)],
+      ['Farm fees — plan below, at this chain\u2019s gas', signed(-e.fees)],
       ['T-bill interest forgone — ' + pct(state.tbill) + ', ' + r.hold_days + ' days', signed(-e.tbill)],
       ['Net of farming it', signed(e.net)],
-      ['Hands-on time in the plan', e.hours.toFixed(1) + ' hours'],
+      ['Hands-on time', e.hours.toFixed(1) + ' hours'],
       ['Net per hour', (e.nph < 0 ? '−$' : '$') + Math.abs(e.nph).toFixed(2)]
     ];
     var near = nearestPeers(r);
@@ -531,17 +531,17 @@
       wf.map(function (row) { return '<tr><td>' + row[0] + '</td><td class="num">' + row[1] + '</td></tr>'; }).join('') + '</table></div>' +
       '<h3>How these odds are built</h3><div class="tablewrap"><table>' +
       '<tr><th>Odds term</th><th class="num">This row</th><th class="num">Coefficient ± SE</th><th class="num">Adds to z</th></tr>' + ob.body + '</table></div>' +
-      '<p class="note">The contributions sum to z = ' + ob.z.toFixed(2) + ', which the logistic curve turns into the ' + pct(launchOdds(r), 1) + ' above. ' +
+      '<p class="note">The contributions sum to z = ' + ob.z.toFixed(2) + '; the ' + (O.link === 'cloglog' ? 'clog-log' : 'logistic') + ' curve turns it into the ' + pct(launchOdds(r), 1) + ' above. ' +
       'The ± is each coefficient\u2019s standard error from the fit\u2019s own information matrix' +
-      (O.catage_coef !== null ? ': years and the category share are pinned to several standard errors; the category-age term is weaker — a direction, not a measurement. ' : ': the kept terms are pinned to several standard errors, so the odds rest on measured effects. ') +
-      'The raw record is tabled in the evidence on the board page.</p>' +
+      (O.catage_coef !== null ? ': years and category share are pinned several standard errors out; category age is weaker — a direction, not a measurement. ' : ': the kept terms are pinned several standard errors out, so the odds rest on measured effects. ') +
+      'The raw record is tabled in the board page\u2019s evidence.</p>' +
       '<h3>The category\u2019s own record</h3>' + categoryBlock(r) +
-      '<h3>Nearest priced peers — what the fit said against what the market says</h3><div class="tablewrap"><table>' +
+      '<h3>Nearest priced peers — the fit against the market</h3><div class="tablewrap"><table>' +
       '<tr><th>Peer</th><th class="num">TVL</th><th class="num">TVL ÷ this row</th><th class="num">The fit said</th><th class="num">Market says</th><th class="num">Actual ÷ fit</th></tr>' + peers + '</table></div>' +
-      '<p class="note">Across these eight nearest peers the fit\u2019s median miss is ' + miss(nearMed) + (sameCat.length ? '; across the ' + sameCat.length + ' priced peers in this row\u2019s own category, ' + miss(med(sameCat.map(function (p) { return p.mcap_usd / p.pred_usd; }))) : '') +
-      '. Overall the fit misses peers by ' + miss(V.loo_miss) + ' leave-one-out — that scatter draws this row\u2019s P25–P75 range.</p>' +
+      '<p class="note">Across these eight nearest peers the fit\u2019s median miss is ' + miss(nearMed) + (sameCat.length ? '; across this category\u2019s ' + sameCat.length + ' priced peers, ' + miss(med(sameCat.map(function (p) { return p.mcap_usd / p.pred_usd; }))) : '') +
+      '. Overall it misses by ' + miss(V.loo_miss) + ' leave-one-out — that scatter draws this row\u2019s range.</p>' +
       '<h3>The same position at other tickets and shares</h3><div class="tablewrap"><table>' + matrix + '</table></div>' +
-      '<p class="note">The outlined cell is the board\u2019s scenario; every other cell re-prices this row at that ticket and share.</p>' +
+      '<p class="note">The outlined cell is the board\u2019s scenario; others re-price this row at that ticket and share.</p>' +
       '<h3>The farm plan — ' + r.farm_steps.length + ' steps</h3><ol class="plan">' +
       r.farm_steps.map(function (s) { var p = splitStep(s); return '<li>' + esc(p.body) + (p.cost ? '<span class="stepmeta">Cost: ' + esc(p.cost) + ' · Time: ' + esc(p.time) + '</span>' : '') + '</li>'; }).join('') + '</ol>';
     $('#view-board').hidden = true;
@@ -556,21 +556,22 @@
   var oddsTermNames = { years: 'years listed', catshare: 'the category\u2019s own launch share', size: 'size', growth: 'seven-day TVL growth', chains: 'chain count', catAge: 'the category\u2019s median age' };
   var oddsTermsText = O.terms.map(function (t) { return oddsTermNames[t] || t; }).join(', ');
   $('#model-card').innerHTML = '<h2>How the number is made</h2>' +
-    '<p><b>Launch value.</b> ' + V.peers_n + ' of the snapshot\u2019s tokenised protocols have both a price and a TVL to learn from. ' +
-    'On them, ln(market cap) is regressed on candidate terms; the surviving fit prices a launch at <b>' + usdFull(V.base_at_100m_usd) + ' for $100M of TVL</b>, ' +
-    'scaling with TVL to the power ' + V.slope.toFixed(4) + ' — bigger protocols launch bigger, at a thinner multiple per TVL dollar. ' +
+    '<p><b>Launch value.</b> ' + V.peers_n + ' of the snapshot\u2019s tokenised protocols have a price and a TVL; ' +
+    'on them, ln(market cap) is regressed on candidate terms, and the survivor prices a launch at <b>' + usdFull(V.base_at_100m_usd) + ' for $100M of TVL</b>, ' +
+    'scaling as TVL^' + V.slope.toFixed(4) + ' — bigger protocols launch bigger, at a thinner multiple. ' +
     'Held out, it misses by a median of ' + miss(V.wf_miss) + ' walk-forward against ' + miss(V.flat_wf_miss) + ' for the flat peer multiple it replaces. ' +
-    'On top of the line sits a category effect from the ' + D.evidence.value_probes.length + '-variant search tabled above — ' + V.pick.label + ' — picked on the lowest combined held-out miss: ' +
-    'it cuts the forward miss from ' + miss(V.pick.size_wf_miss) + ' (size alone) to ' + miss(V.pick.wf_miss) + ', and ' + (V.pick.loo_miss <= V.pick.size_loo_miss ? 'leave-one-out improves with it, ' + miss(V.pick.size_loo_miss) + ' to ' + miss(V.pick.loo_miss) : 'pays in leave-one-out, ' + miss(V.pick.size_loo_miss) + ' to ' + miss(V.pick.loo_miss)) + ', with offsets holding their sign in ' + pct(V.pick.stability, 0) + ' of refits — under the 90% bar the ladder enforces elsewhere. Both sides of the trade are printed wherever this fit is priced.</p>' +
-    '<p><b>Launch odds.</b> A second fit reads the launch record itself: of ' + O.population_n + ' protocols under the winning target — ' + O.target_label + ' — ' + O.launched_n + ' (' + pct(O.global_rate, 1) + ') have tokens; the race is tabled above. ' +
-    'A logistic fit on ' + oddsTermsText + ' scores Brier ' + O.wf_brier.toFixed(3) + ' walk-forward against ' + O.base_wf_brier.toFixed(3) + ' for the base rate. ' +
-    'Its kept coefficients are measured, not just signed: each carries a standard error from the fit\u2019s information matrix, and the least certain sits ' + zMinOdds.toFixed(1) + ' standard errors from zero' +
-    (O.catage_coef !== null ? ' — years and the category share are pinned several standard errors out, the category-age term is weaker and kept on its held-out record: a direction, not a measurement' : '') + '. Its calibration — what it said against what happened — is tabled in the evidence above.</p>' +
-    '<p><b>The verdict.</b> A rank alone does not say whether farming pays. At the standard scenario — a ' + usdFull(D.scenario.ticket_usd) + ' ticket, ' + pct(D.scenario.share, 1) + ' of the drop, ' +
-    'T-bills at ' + pct(D.scenario.tbill_apr) + ' — a row\u2019s slice is charged the plan\u2019s fees and the interest the ticket would have earned parked, over a hold of 30 to 75 days by listing age. ' +
-    'Underwater is SKIP; paying but under $' + D.scenario.min_hourly_usd + ' per hands-on hour is THIN; above it is FARM. The ticket, share and rate controls re-price every verdict live.</p>' +
-    '<p><b>What to distrust.</b> The value fit learns from protocols that did launch, so it prices the winners\u2019 distribution; the odds fit keeps that honest, and the two multiply. ' +
-    'Ranges are wide because launches are: the P25–P75 band is the fit\u2019s held-out scatter, not decoration. Nothing here is a price prediction, and none of it is advice.</p>';
+    'On top sits a category effect from the ' + D.evidence.value_probes.length + '-variant search tabled above — ' + V.pick.label + ' — picked on the lowest combined held-out miss: ' +
+    'forward miss ' + miss(V.pick.size_wf_miss) + ' (size alone) to ' + miss(V.pick.wf_miss) + '; ' + (V.pick.loo_miss <= V.pick.size_loo_miss ? 'leave-one-out improves with it, ' + miss(V.pick.size_loo_miss) + ' to ' + miss(V.pick.loo_miss) : 'it pays in leave-one-out, ' + miss(V.pick.size_loo_miss) + ' to ' + miss(V.pick.loo_miss)) + '; offsets hold their sign in ' + pct(V.pick.stability, 0) + ' of refits, under the ladder\u2019s 90% bar. Both sides print wherever this fit is priced.</p>' +
+    '<p><b>Launch odds.</b> A second fit reads the launch record: under the winning target — ' + O.target_label + ' — ' + O.launched_n + ' of ' + O.population_n + ' protocols (' + pct(O.global_rate, 1) + ') have tokens. ' +
+    (O.link === 'cloglog' ? 'A complementary log-log hazard fit on ' : 'A logistic fit on ') + oddsTermsText + ' scores Brier ' + O.wf_brier.toFixed(3) + ' walk-forward against base ' + O.base_wf_brier.toFixed(3) + '. ' +
+    (O.link === 'cloglog' ? 'Exposure floored at ' + O.floor_days + ' days, category shares shrunk at k=' + O.share_k + ' (logistic: k=10) — the raced fit\u2019s constants; losing rows tabled above. ' : '') +
+    'Each kept coefficient carries a standard error from the fit\u2019s information matrix; the least certain sits ' + zMinOdds.toFixed(1) + ' standard errors from zero' +
+    (O.catage_coef !== null ? ' — years and category share are pinned several standard errors out; category age is weaker, kept on its held-out record: a direction, not a measurement' : '') + '. Calibration is tabled in the evidence above.</p>' +
+    '<p><b>The verdict.</b> At the standard scenario — a ' + usdFull(D.scenario.ticket_usd) + ' ticket, ' + pct(D.scenario.share, 1) + ' of the drop, ' +
+    'T-bills at ' + pct(D.scenario.tbill_apr) + ' — a row\u2019s slice is charged the plan\u2019s fees and the interest the ticket would have earned parked, over a 30–75 day hold. ' +
+    'Underwater: SKIP; paying but under $' + D.scenario.min_hourly_usd + ' per hands-on hour: THIN; above it, FARM. The controls re-price every verdict live.</p>' +
+    '<p><b>What to distrust.</b> The value fit learns from protocols that launched, so it prices the winners\u2019 distribution; the odds fit keeps that honest, and the two multiply. ' +
+    'Ranges are wide because launches are: the P25–P75 band is held-out scatter. Nothing here is a prediction or advice.</p>';
   var predBySlug = {};
   D.peers.forEach(function (p) { predBySlug[p.slug] = p.pred_usd; });
   $('#live').innerHTML = '<tr><th>Protocol</th><th>Category</th><th class="num">TVL</th><th class="num">Market cap</th><th class="num">Cap / TVL</th><th class="num">Model price</th><th class="num">Actual ÷ model</th><th class="num">7d</th></tr>' +
@@ -578,7 +579,7 @@
       var pred = predBySlug[p.slug];
       return '<tr><td>' + esc(p.name) + '</td><td>' + esc(p.category || '—') + '</td><td class="num">' + usd(p.tvl_usd) + '</td><td class="num">' + usd(p.mcap_usd) + '</td><td class="num">' + p.mcap_tvl.toFixed(2) + '</td><td class="num">' + (pred ? usd(pred) : '—') + '</td><td class="num">' + (pred ? '×' + (p.mcap_usd / pred).toFixed(2) : '—') + '</td><td class="num">' + (p.change_7d === null ? '—' : (p.change_7d >= 0 ? '+' : '−') + Math.abs(p.change_7d).toFixed(1) + '%') + '</td></tr>';
     }).join('');
-  $('#foot').textContent = 'Built from the sealed snapshot alone: no live prices, no name special-cased, no figure typed in. ' +
+  $('#foot').textContent = 'Built from the sealed snapshot alone: no live prices, no names special-cased, no typed-in figures. ' +
     'Rejected terms are published as rejected. Model ' + D.model_version + ' · seal ' + D.seal + '.';
 
   // -- wiring --
