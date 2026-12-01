@@ -87,7 +87,7 @@
 <p class="note" id="evidence-note"></p>
 <h3>Value ladder — median miss of actual ÷ predicted market cap, lower is better</h3>
 <div class="tablewrap"><table id="value-ladder"></table></div>
-<h3>The category-effect search — every variant scored three ways, one adopted on walk-forward</h3>
+<h3>The category-effect search — every variant scored three ways, one adopted on the lowest combined miss</h3>
 <div class="tablewrap"><table id="value-probes"></table></div>
 <p class="note" id="value-probes-note"></p>
 <h3>Odds ladder — Brier score of the launch call, lower is better</h3>
@@ -95,9 +95,9 @@
 <h3>Odds coefficients — with the fit's own standard errors</h3>
 <div class="tablewrap"><table id="odds-coefs"></table></div>
 <p class="note">Each standard error is the square root of the diagonal of the inverse
-information matrix of the fitted logistic regression — computed inside the fit, not estimated
-afterwards. A |z| above roughly 2 reads as an effect the record pins down; below it, a
-direction at best. Rejected terms never reach this table; their scores are above.</p>
+information matrix of the fitted logistic regression — computed inside the fit. A |z|
+above roughly 2 reads as an effect the record pins down; below it, a direction at best.
+Rejected terms never reach this table.</p>
 <h3>The launch record the odds fit learns from</h3>
 <div class="tablewrap"><table id="odds-buckets"></table></div>
 <h3>Odds calibration — what the fit said against what the record says</h3>
@@ -120,7 +120,7 @@ direction at best. Rejected terms never reach this table; their scores are above
 <section id="view-live" hidden>
 <h2>Already trading — set aside, at the market's own prices</h2>
 <p class="note">These protocols have tokens. The radar never ranks them; the fits learn from
-the ones among them with a usable record, and the board prices only what has not launched.</p>
+the usable ones among them, and the board prices only what has not launched.</p>
 <div class="tablewrap">
 <table id="live"></table>
 </div>
