@@ -586,6 +586,246 @@ export function valueLadder(peers: PeerObs[]): { steps: ValueStep[]; kept: Set<V
   return { steps, kept };
 }
 
+// ------------------------------------------------------------------ the category-effect sweep
+
+/** One line of the category-effect sweep: a way of adding a category term to the value fit,
+ *  scored on the ladder's own gates. */
+export interface ValueProbe {
+  label: string;
+  loo_miss: number;
+  wf_miss: number;
+  stability: number;
+  kept: boolean;
+}
+
+/** A probe fit: a predictor plus the offsets whose signs the stability check watches. */
+interface ProbeFit {
+  predict: (p: ValueInput) => number;
+  offsets: Map<string, number>;
+}
+
+/** The size-only regression's coefficients on a training set. */
+function sizeBeta(train: PeerObs[]): number[] {
+  return ols(
+    train.map((p) => [1, Math.log(p.tvl / 1e8)]),
+    train.map((p) => Math.log(p.mcap)),
+  );
+}
+
+/** A training set's log residuals against the size-only line, grouped by category. */
+function residGroups(train: PeerObs[], beta: number[]): Map<string, number[]> {
+  const groups = new Map<string, number[]>();
+  for (const p of train) {
+    if (p.category === null) continue;
+    const r = Math.log(p.mcap) - dot(beta, [1, Math.log(p.tvl / 1e8)]);
+    const list = groups.get(p.category);
+    if (list === undefined) groups.set(p.category, [r]);
+    else list.push(r);
+  }
+  return groups;
+}
+
+/** A predictor from a size-only line plus per-category log offsets. */
+function predictWith(beta: number[], offsets: Map<string, number>): (p: ValueInput) => number {
+  return (p) => Math.exp(dot(beta, [1, Math.log(p.tvl / 1e8)]) + (p.category !== null ? (offsets.get(p.category) ?? 0) : 0));
+}
+
+/** Score one probe fit the way the ladder scores a term: LOO + walk-forward median miss, and
+ *  sign stability of its offsets over 100 bootstrap refits (same rule as valueStability). */
+function probeValue(peers: PeerObs[], fit: (train: PeerObs[]) => ProbeFit): { loo: number; wf: number; stability: number } {
+  const looPreds = peers.map((p, i) => fit(peers.filter((_, j) => j !== i)).predict(p));
+  const loo = medianMiss(
+    peers.map((p) => p.mcap),
+    looPreds,
+  );
+  const dated = peers
+    .filter((p) => p.age !== null)
+    .sort((a, b) => b.age! - a.age! || (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0));
+  const cut = Math.floor(dated.length * 0.7);
+  const wfFit = fit(dated.slice(0, cut));
+  const test = dated.slice(cut);
+  const wf = medianMiss(
+    test.map((p) => p.mcap),
+    test.map((p) => wfFit.predict(p)),
+  );
+  const full = fit(peers).offsets;
+  // The same seed the ladder's own stability check draws from, so the k=6 probe reproduces
+  // the ladder's category row exactly instead of differing in the third decimal.
+  const rnd = mulberry32(SEED);
+  let checks = 0;
+  let matches = 0;
+  for (let b = 0; b < STABILITY_REFITS; b++) {
+    const resample = Array.from({ length: peers.length }, () => peers[Math.floor(rnd() * peers.length)]!);
+    const offB = fit(resample).offsets;
+    for (const [key, off] of full) {
+      if (Math.abs(off) < 1e-9) continue;
+      const other = offB.get(key);
+      if (other === undefined || Math.abs(other) < 1e-9) continue;
+      checks++;
+      if (Math.sign(other) === Math.sign(off)) matches++;
+    }
+  }
+  return { loo, wf, stability: checks === 0 ? 1 : matches / checks };
+}
+
+/** Median-residual category offsets, shrunk toward zero with strength k. */
+function medianOffsetFit(k: number) {
+  return (train: PeerObs[]): ProbeFit => {
+    const beta = sizeBeta(train);
+    const groups = residGroups(train, beta);
+    const offsets = new Map<string, number>();
+    for (const [c, rs] of groups) offsets.set(c, (rs.length * median(rs)) / (rs.length + k));
+    return { predict: predictWith(beta, offsets), offsets };
+  };
+}
+
+/** Mean-residual category offsets, shrunk toward zero with strength k. */
+function meanOffsetFit(k: number) {
+  return (train: PeerObs[]): ProbeFit => {
+    const beta = sizeBeta(train);
+    const groups = residGroups(train, beta);
+    const offsets = new Map<string, number>();
+    for (const [c, rs] of groups) {
+      const mean = rs.reduce((s, x) => s + x, 0) / rs.length;
+      offsets.set(c, (rs.length * mean) / (rs.length + k));
+    }
+    return { predict: predictWith(beta, offsets), offsets };
+  };
+}
+
+/** Ratio-space category multiples: each category's median cap/TVL, shrunk toward the global
+ *  median multiple, applied as a log offset on the size line. */
+function ratioOffsetFit(k: number) {
+  return (train: PeerObs[]): ProbeFit => {
+    const beta = sizeBeta(train);
+    const global = median(train.map((p) => p.mcap / p.tvl));
+    const groups = new Map<string, number[]>();
+    for (const p of train) {
+      if (p.category === null) continue;
+      const list = groups.get(p.category);
+      if (list === undefined) groups.set(p.category, [p.mcap / p.tvl]);
+      else list.push(p.mcap / p.tvl);
+    }
+    const offsets = new Map<string, number>();
+    for (const [c, ms] of groups) {
+      const shrunk = (ms.length * median(ms) + k * global) / (ms.length + k);
+      offsets.set(c, Math.log(shrunk / global));
+    }
+    return { predict: predictWith(beta, offsets), offsets };
+  };
+}
+
+/** Category dummies fitted jointly with the size line, ridge-penalised with strength λ. */
+function ridgeFit(lambda: number) {
+  return (train: PeerObs[]): ProbeFit => {
+    const cats = [...new Set(train.map((p) => p.category).filter((c): c is string => c !== null))].sort();
+    const v = (p: ValueInput): number[] => [1, Math.log(p.tvl / 1e8), ...cats.map((c) => (p.category === c ? 1 : 0))];
+    const X = train.map(v);
+    const y = train.map((p) => Math.log(p.mcap));
+    const sq = Math.sqrt(lambda);
+    for (let j = 0; j < cats.length; j++) {
+      const row = Array<number>(2 + cats.length).fill(0);
+      row[2 + j] = sq;
+      X.push(row);
+      y.push(0);
+    }
+    const beta = ols(X, y);
+    return { predict: (p) => Math.exp(dot(beta, v(p))), offsets: new Map(cats.map((c, j) => [c, beta[2 + j]!])) };
+  };
+}
+
+/** Empirical-Bayes category offsets: each category's median residual shrunk by the ratio of its
+ *  own sampling variance to the between-category variance. */
+function ebOffsetFit(train: PeerObs[]): ProbeFit {
+  const beta = sizeBeta(train);
+  const groups = residGroups(train, beta);
+  const meds = [...groups.values()].map((rs) => median(rs));
+  const tau2 = Math.max(
+    1e-6,
+    meds.reduce((s, m) => s + (m - median(meds)) ** 2, 0) / Math.max(1, meds.length - 1),
+  );
+  const offsets = new Map<string, number>();
+  for (const [c, rs] of groups) {
+    const m = median(rs);
+    const s2 = rs.length > 1 ? rs.reduce((s, x) => s + (x - m) ** 2, 0) / (rs.length - 1) : 1;
+    offsets.set(c, m / (1 + (s2 / rs.length / tau2)));
+  }
+  return { predict: predictWith(beta, offsets), offsets };
+}
+
+/** Median-residual offsets given only to categories with at least T priced peers. */
+function thresholdOffsetFit(T: number, k: number) {
+  return (train: PeerObs[]): ProbeFit => {
+    const beta = sizeBeta(train);
+    const groups = residGroups(train, beta);
+    const offsets = new Map<string, number>();
+    for (const [c, rs] of groups) {
+      if (rs.length < T) continue;
+      offsets.set(c, (rs.length * median(rs)) / (rs.length + k));
+    }
+    return { predict: predictWith(beta, offsets), offsets };
+  };
+}
+
+/** Size curvature: a squared log-size term on the size line. */
+function curvatureFit(train: PeerObs[]): ProbeFit {
+  const v = (p: ValueInput): number[] => {
+    const x = Math.log(p.tvl / 1e8);
+    return [1, x, x * x];
+  };
+  const beta = ols(
+    train.map(v),
+    train.map((p) => Math.log(p.mcap)),
+  );
+  return { predict: (p) => Math.exp(dot(beta, v(p))), offsets: new Map([['(ln TVL)^2', beta[2]!]]) };
+}
+
+/**
+ * The category-effect sweep, run at build time from the snapshot: every way of adding a category
+ * term to the value fit that was tried, each scored on the ladder's own gates. The pattern is
+ * uniform — a category term buys a walk-forward gain and pays for it in leave-one-out, because
+ * the snapshot's 34 categories hold a median of 2 priced peers each, so no category's own
+ * multiple is measured well enough to survive. None of them clears both held-out tests and the
+ * stability bar, so the value fit stays size-only; the sweep is published so the rejection is
+ * checkable, not asserted. The curvature probe fails the same way: a walk-forward gain whose
+ * coefficient flips sign in 42 per cent of bootstrap refits is noise, not signal.
+ */
+export function valueProbes(peers: PeerObs[]): ValueProbe[] {
+  const base = evalValue(peers, new Set(['size']));
+  const defs: { label: string; fit: (train: PeerObs[]) => ProbeFit }[] = [
+    { label: 'Category offsets, median residuals, no shrinkage (k=0)', fit: medianOffsetFit(0) },
+    { label: 'Category offsets, median residuals, shrinkage k=2', fit: medianOffsetFit(2) },
+    { label: 'Category offsets, median residuals, shrinkage k=6 — the ladder\u2019s own test', fit: medianOffsetFit(6) },
+    { label: 'Category offsets, median residuals, shrinkage k=10', fit: medianOffsetFit(10) },
+    { label: 'Category offsets, median residuals, shrinkage k=20', fit: medianOffsetFit(20) },
+    { label: 'Category offsets, median residuals, shrinkage k=40', fit: medianOffsetFit(40) },
+    { label: 'Category offsets, mean residuals, shrinkage k=6', fit: meanOffsetFit(6) },
+    { label: 'Category multiple, ratio space, shrinkage k=2', fit: ratioOffsetFit(2) },
+    { label: 'Category multiple, ratio space, shrinkage k=6', fit: ratioOffsetFit(6) },
+    { label: 'Category multiple, ratio space, shrinkage k=20', fit: ratioOffsetFit(20) },
+    { label: 'Category ridge dummies in the regression, λ=1', fit: ridgeFit(1) },
+    { label: 'Category ridge dummies in the regression, λ=5', fit: ridgeFit(5) },
+    { label: 'Category ridge dummies in the regression, λ=10', fit: ridgeFit(10) },
+    { label: 'Category ridge dummies in the regression, λ=20', fit: ridgeFit(20) },
+    { label: 'Category ridge dummies in the regression, λ=50', fit: ridgeFit(50) },
+    { label: 'Category ridge dummies in the regression, λ=100', fit: ridgeFit(100) },
+    { label: 'Category offsets, empirical-Bayes shrinkage', fit: ebOffsetFit },
+    { label: 'Category offsets, only categories with 5+ peers', fit: thresholdOffsetFit(5, 6) },
+    { label: 'Category offsets, only categories with 8+ peers', fit: thresholdOffsetFit(8, 6) },
+    { label: 'Size curvature, (ln TVL)\u00b2', fit: curvatureFit },
+  ];
+  return defs.map(({ label, fit }) => {
+    const r = probeValue(peers, fit);
+    return {
+      label,
+      loo_miss: round4(r.loo),
+      wf_miss: round4(r.wf),
+      stability: round4(r.stability),
+      kept: r.loo < base.loo && r.wf < base.wf && r.stability >= KEEP_STABILITY,
+    };
+  });
+}
+
 // ------------------------------------------------------------------ the fitted odds model
 
 /** The odds fit's exposure window: only protocols listed at least this long enter the fit. */
@@ -633,16 +873,44 @@ export interface OddsInput {
   nameLen: number;
 }
 
-export type OddsTerm = 'years' | 'catshare' | 'size' | 'growth' | 'chains' | 'placebo';
-const ODDS_TERM_ORDER: OddsTerm[] = ['years', 'catshare', 'size', 'growth', 'chains', 'placebo'];
+export type OddsTerm = 'years' | 'catshare' | 'size' | 'growth' | 'chains' | 'catAge' | 'ageVsCat' | 'catTvl' | 'yearsXshare' | 'placebo';
+const ODDS_TERM_ORDER: OddsTerm[] = ['years', 'catshare', 'size', 'growth', 'chains', 'catAge', 'ageVsCat', 'catTvl', 'yearsXshare', 'placebo'];
 const ODDS_TERM_LABELS: Record<OddsTerm, string> = {
   years: 'Years listed, ln',
   catshare: "Category's token record, shrunk",
   size: 'Size — ln TVL',
   growth: 'Seven-day TVL growth',
   chains: 'Chain count, ln',
+  catAge: "Category's median age, ln years",
+  ageVsCat: "Age against its category's median, ln",
+  catTvl: "Category's total TVL, ln",
+  yearsXshare: 'Years × category share (interaction)',
   placebo: 'Control — name length (must fail)',
 };
+
+/** A training set's median listed age per category, in years, and the global median age. */
+function catMedianAgeMap(train: OddsObs[]): { map: Map<string, number>; global: number } {
+  const groups = new Map<string, number[]>();
+  for (const p of train) {
+    if (p.category === null) continue;
+    const list = groups.get(p.category);
+    if (list === undefined) groups.set(p.category, [p.age / 365.25]);
+    else list.push(p.age / 365.25);
+  }
+  const map = new Map<string, number>();
+  for (const [cat, ages] of groups) map.set(cat, median(ages));
+  return { map, global: median(train.map((p) => p.age / 365.25)) };
+}
+
+/** A training set's total TVL per category, and the median category total as a fallback. */
+function catTvlMap(train: OddsObs[]): { map: Map<string, number>; fallback: number } {
+  const map = new Map<string, number>();
+  for (const p of train) {
+    if (p.category === null) continue;
+    map.set(p.category, (map.get(p.category) ?? 0) + p.tvl);
+  }
+  return { map, fallback: median([...map.values()]) };
+}
 
 /** A training set's shrunk category launch shares, and its overall launch rate. */
 function catShareMap(train: OddsObs[]): { map: Map<string, number>; global: number } {
@@ -668,25 +936,41 @@ export interface OddsFit {
   shareMap: Map<string, number>;
   globalRate: number;
   medianAgeDays: number;
+  /** Per-category median listed age in years, from the same training set; the dashboard needs
+   *  it to re-price the catAge term in the browser. */
+  medianAgeMap: Map<string, number>;
+  globalMedianAgeY: number;
 }
 
 /** Fit the odds model with a given term set on a training population. */
 export function fitOdds(train: OddsObs[], terms: ReadonlySet<OddsTerm>): OddsFit {
   const { map, global } = catShareMap(train);
+  const { map: ageMap, global: globalAgeY } = catMedianAgeMap(train);
+  const { map: tvlMap, fallback: tvlFallback } = catTvlMap(train);
   const medianAgeDays = median(train.map((p) => p.age));
   const cols = ODDS_TERM_ORDER.filter((t) => terms.has(t));
+  const catAgeOf = (p: OddsInput): number => (p.category !== null ? (ageMap.get(p.category) ?? globalAgeY) : globalAgeY);
+  const shareOf = (p: OddsInput): number => (p.category !== null ? (map.get(p.category) ?? global) : global);
   const feature = (term: OddsTerm, p: OddsInput, ageDaysValue: number): number => {
     switch (term) {
       case 'years':
         return Math.log(Math.max(1, ageDaysValue) / 365.25);
       case 'catshare':
-        return p.category !== null ? (map.get(p.category) ?? global) : global;
+        return shareOf(p);
       case 'size':
         return Math.log(Math.max(1, p.tvl) / 1e8);
       case 'growth':
         return clamp(p.change ?? 0, -50, 100) / 100;
       case 'chains':
         return Math.log(Math.max(1, p.nch));
+      case 'catAge':
+        return Math.log(catAgeOf(p));
+      case 'ageVsCat':
+        return Math.log(Math.max(1, ageDaysValue) / 365.25) - Math.log(catAgeOf(p));
+      case 'catTvl':
+        return Math.log(Math.max(1, p.category !== null ? (tvlMap.get(p.category) ?? tvlFallback) : tvlFallback) / 1e8);
+      case 'yearsXshare':
+        return Math.log(Math.max(1, ageDaysValue) / 365.25) * shareOf(p);
       case 'placebo':
         return p.nameLen;
     }
@@ -698,7 +982,7 @@ export function fitOdds(train: OddsObs[], terms: ReadonlySet<OddsTerm>): OddsFit
     train.map((p) => p.launched),
   );
   const se = logitSE(X, beta);
-  return { predict: (p) => sigmoid(dot(beta, vector(p))), beta, se, shareMap: map, globalRate: global, medianAgeDays };
+  return { predict: (p) => sigmoid(dot(beta, vector(p))), beta, se, shareMap: map, globalRate: global, medianAgeDays, medianAgeMap: ageMap, globalMedianAgeY: globalAgeY };
 }
 
 /** An odds term set scored two ways: ten-fold cross-validated Brier, walk-forward Brier. */
@@ -776,6 +1060,50 @@ export function oddsLadder(pop: OddsObs[]): { steps: OddsStep[]; kept: Set<OddsT
     if (keep) kept.add(term);
   }
   return { steps, kept };
+}
+
+/** One bin of the odds fit's calibration: predicted launch probability against the launch
+ *  rate actually observed, in five equal-count bins by predicted probability. */
+export interface CalibrationBin {
+  bin: number;
+  n: number;
+  launched: number;
+  predicted: number;
+  observed: number;
+}
+
+/**
+ * Ten-fold out-of-fold calibration of the odds fit: every protocol's predicted probability comes
+ * from a fit trained without it, on the same slug-sorted tenths the odds ladder's CV uses, so no
+ * protocol's own outcome leaks into its bin. Bins are equal-count quintiles of predicted
+ * probability, so the chart reads as "the model said x, the record says y" at five confidence
+ * levels. The bottom bin under-predicts — the least likely launches happen more often than the
+ * fit allows — and the chart shows that instead of hiding it.
+ */
+export function oddsCalibration(pop: OddsObs[], kept: ReadonlySet<OddsTerm>): CalibrationBin[] {
+  const sorted = [...pop].sort((a, b) => (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0));
+  const oof = new Map<string, number>();
+  for (let f = 0; f < 10; f++) {
+    const train = sorted.filter((_, i) => i % 10 !== f);
+    const fit = fitOdds(train, kept);
+    sorted.forEach((p, i) => {
+      if (i % 10 === f) oof.set(p.slug, fit.predict(p));
+    });
+  }
+  const rows = [...pop].map((p) => ({ pred: oof.get(p.slug)!, y: p.launched })).sort((a, b) => a.pred - b.pred);
+  const bins: CalibrationBin[] = [];
+  for (let b = 0; b < 5; b++) {
+    const slice = rows.slice(Math.floor((b * rows.length) / 5), Math.floor(((b + 1) * rows.length) / 5));
+    const launched = slice.reduce((s, r) => s + r.y, 0);
+    bins.push({
+      bin: b + 1,
+      n: slice.length,
+      launched,
+      predicted: round4(slice.reduce((s, r) => s + r.pred, 0) / slice.length),
+      observed: round4(launched / slice.length),
+    });
+  }
+  return bins;
 }
 
 /** The launch record behind the odds, by years listed, over the fit population. */
@@ -1045,6 +1373,7 @@ export interface OddsFitSummary {
   size_coef: number | null;
   growth_coef: number | null;
   chains_coef: number | null;
+  catage_coef: number | null;
   /** Standard errors of the coefficients above, aligned field for field; null where the term is not in the fit. */
   se_intercept: number;
   se_years: number | null;
@@ -1052,7 +1381,11 @@ export interface OddsFitSummary {
   se_size: number | null;
   se_growth: number | null;
   se_chains: number | null;
+  se_catage: number | null;
   cat_share: Record<string, number>;
+  /** Per-category median listed age in years, from the fit's own training set; the dashboard
+   *  re-prices the catAge term from it. */
+  cat_median_age: Record<string, number>;
   median_age_days: number;
   cv_brier: number;
   wf_brier: number;
@@ -1080,6 +1413,10 @@ export interface RadarData {
     odds_ladder: OddsStep[];
     odds_buckets: { label: string; n: number; launched: number; rate: number }[];
     honesty: { n: number; cover50: number; cover80: number };
+    /** Every category-term variant tried for the value fit, each scored on the ladder's gates. */
+    value_probes: ValueProbe[];
+    /** The odds fit's out-of-fold calibration, in five equal-count bins by predicted probability. */
+    odds_calibration: CalibrationBin[];
   };
   scenario: { ticket_usd: number; share: number; tbill_apr: number; min_hourly_usd: number };
   ledger: LedgerRow[];
@@ -1100,7 +1437,7 @@ export interface RadarData {
   peers: PeerRow[];
 }
 
-export const MODEL_VERSION = 'fitted-odds-4';
+export const MODEL_VERSION = 'fitted-odds-5';
 
 /** A board candidate in the single shape both fits predict from. */
 interface Candidate extends ValueInput, OddsInput {
@@ -1218,6 +1555,8 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
   const oFit = fitOdds(pop, oLad.kept);
   const vEval = evalValue(peers, vLad.kept);
   const oEval = evalOdds(pop, oLad.kept);
+  const vProbes = valueProbes(peers);
+  const oCal = oddsCalibration(pop, oLad.kept);
 
   // The final value model's leave-one-out residuals, as log ratios of actual to predicted: the
   // interval every row prints, and the honesty check scores these quantiles on newer peers.
@@ -1342,13 +1681,16 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
         size_coef: oCoefOf('size'),
         growth_coef: oCoefOf('growth'),
         chains_coef: oCoefOf('chains'),
+        catage_coef: oCoefOf('catAge'),
         se_intercept: round8(oFit.se[0]!),
         se_years: oSeOf('years'),
         se_catshare: oSeOf('catshare'),
         se_size: oSeOf('size'),
         se_growth: oSeOf('growth'),
         se_chains: oSeOf('chains'),
+        se_catage: oSeOf('catAge'),
         cat_share: Object.fromEntries([...oFit.shareMap].map(([k, v]) => [k, round8(v)])),
+        cat_median_age: Object.fromEntries([...oFit.medianAgeMap].map(([k, v]) => [k, round8(v)])),
         median_age_days: Math.round(oFit.medianAgeDays),
         cv_brier: round4(oEval.cv),
         wf_brier: round4(oEval.wf),
@@ -1362,6 +1704,8 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
       odds_ladder: oLad.steps,
       odds_buckets: oddsBuckets(pop),
       honesty,
+      value_probes: vProbes,
+      odds_calibration: oCal,
     },
     scenario: { ...SCENARIO },
     ledger,
