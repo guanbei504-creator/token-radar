@@ -27,7 +27,7 @@
 //   5. Protocols whose token already trades never enter the ranking. They are the peers both fits
 //      learn from, and they sit in the dashboard's already-trading view at the market's own prices.
 
-import { dot, fnv1a, logitFit, median, mulberry32, ols, quantileSorted, sigmoid } from './stats.ts';
+import { dot, fnv1a, logitFit, logitSE, median, mulberry32, ols, quantileSorted, sigmoid } from './stats.ts';
 
 /** The snapshot's protocol entry: exactly the ten fields the sealed input carries. */
 export interface SnapshotProtocol {
@@ -663,6 +663,8 @@ function catShareMap(train: OddsObs[]): { map: Map<string, number>; global: numb
 export interface OddsFit {
   predict: (p: OddsInput) => number;
   beta: number[];
+  /** Standard errors of beta, from the fit's own inverse information matrix (lib/stats.ts logitSE). */
+  se: number[];
   shareMap: Map<string, number>;
   globalRate: number;
   medianAgeDays: number;
@@ -690,11 +692,13 @@ export function fitOdds(train: OddsObs[], terms: ReadonlySet<OddsTerm>): OddsFit
     }
   };
   const vector = (p: OddsInput): number[] => [1, ...cols.map((t) => feature(t, p, p.age ?? medianAgeDays))];
+  const X = train.map((p) => vector(p));
   const beta = logitFit(
-    train.map((p) => vector(p)),
+    X,
     train.map((p) => p.launched),
   );
-  return { predict: (p) => sigmoid(dot(beta, vector(p))), beta, shareMap: map, globalRate: global, medianAgeDays };
+  const se = logitSE(X, beta);
+  return { predict: (p) => sigmoid(dot(beta, vector(p))), beta, se, shareMap: map, globalRate: global, medianAgeDays };
 }
 
 /** An odds term set scored two ways: ten-fold cross-validated Brier, walk-forward Brier. */
@@ -1041,6 +1045,13 @@ export interface OddsFitSummary {
   size_coef: number | null;
   growth_coef: number | null;
   chains_coef: number | null;
+  /** Standard errors of the coefficients above, aligned field for field; null where the term is not in the fit. */
+  se_intercept: number;
+  se_years: number | null;
+  se_catshare: number | null;
+  se_size: number | null;
+  se_growth: number | null;
+  se_chains: number | null;
   cat_share: Record<string, number>;
   median_age_days: number;
   cv_brier: number;
@@ -1089,7 +1100,7 @@ export interface RadarData {
   peers: PeerRow[];
 }
 
-export const MODEL_VERSION = 'fitted-odds-3';
+export const MODEL_VERSION = 'fitted-odds-4';
 
 /** A board candidate in the single shape both fits predict from. */
 interface Candidate extends ValueInput, OddsInput {
@@ -1290,6 +1301,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
   const oBeta = oFit.beta;
   const oCols = ODDS_TERM_ORDER.filter((t) => oLad.kept.has(t));
   const oCoefOf = (term: OddsTerm): number | null => (oLad.kept.has(term) ? round8(oBeta[1 + oCols.indexOf(term)]!) : null);
+  const oSeOf = (term: OddsTerm): number | null => (oLad.kept.has(term) ? round8(oFit.se[1 + oCols.indexOf(term)]!) : null);
 
   const radar: RadarData = {
     as_of: snapshot.as_of,
@@ -1330,6 +1342,12 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
         size_coef: oCoefOf('size'),
         growth_coef: oCoefOf('growth'),
         chains_coef: oCoefOf('chains'),
+        se_intercept: round8(oFit.se[0]!),
+        se_years: oSeOf('years'),
+        se_catshare: oSeOf('catshare'),
+        se_size: oSeOf('size'),
+        se_growth: oSeOf('growth'),
+        se_chains: oSeOf('chains'),
         cat_share: Object.fromEntries([...oFit.shareMap].map(([k, v]) => [k, round8(v)])),
         median_age_days: Math.round(oFit.medianAgeDays),
         cv_brier: round4(oEval.cv),

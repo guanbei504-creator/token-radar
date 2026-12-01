@@ -92,6 +92,49 @@ export function logitFit(X: number[][], y: number[]): number[] {
   return beta;
 }
 
+/** Invert a small square matrix by Gauss-Jordan with partial pivoting. */
+export function invert(A: number[][]): number[][] {
+  const k = A.length;
+  const M = A.map((row, i) => [...row, ...Array.from({ length: k }, (_, j) => (i === j ? 1 : 0))]);
+  for (let c = 0; c < k; c++) {
+    let piv = c;
+    for (let r = c + 1; r < k; r++) if (Math.abs(M[r]![c]!) > Math.abs(M[piv]![c]!)) piv = r;
+    const tmp = M[c]!;
+    M[c] = M[piv]!;
+    M[piv] = tmp;
+    const d = M[c]![c]!;
+    for (let j = 0; j < 2 * k; j++) M[c]![j] = M[c]![j]! / d;
+    for (let r = 0; r < k; r++) {
+      if (r === c) continue;
+      const f = M[r]![c]!;
+      if (f === 0) continue;
+      for (let j = 0; j < 2 * k; j++) M[r]![j] = M[r]![j]! - f * M[c]![j]!;
+    }
+  }
+  return M.map((row) => row.slice(k));
+}
+
+/**
+ * Standard errors of a logit fit's coefficients: square roots of the diagonal of the inverse
+ * information matrix X'WX at the fitted beta, W the fitted Bernoulli variances, carrying the
+ * same 1e-6 ridge the fit itself carries — so the errors belong to the fit that was actually run.
+ */
+export function logitSE(X: number[][], beta: number[]): number[] {
+  const k = beta.length;
+  const H = Array.from({ length: k }, () => Array<number>(k).fill(0));
+  for (let i = 0; i < X.length; i++) {
+    const xi = X[i]!;
+    const pr = sigmoid(dot(beta, xi));
+    const w = Math.max(1e-9, pr * (1 - pr));
+    for (let a = 0; a < k; a++) {
+      for (let c = 0; c < k; c++) H[a]![c] = H[a]![c]! + xi[a]! * xi[c]! * w;
+    }
+  }
+  for (let a = 0; a < k; a++) H[a]![a] = H[a]![a]! + 1e-6;
+  const inv = invert(H);
+  return inv.map((row, i) => Math.sqrt(Math.max(0, row[i]!)));
+}
+
 /** The dot product of a coefficient vector and a feature vector. */
 export function dot(beta: number[], x: number[]): number {
   return x.reduce((s, v, i) => s + v * beta[i]!, 0);
