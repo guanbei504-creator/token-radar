@@ -24,6 +24,8 @@
 
 <div class="kpis" id="kpis"></div>
 
+<section class="strip" id="evidence-strip" aria-label="The held-out evidence, compact"></section>
+
 <div class="controls">
 <input type="search" id="q" placeholder="Search name or slug" aria-label="Search">
 <select id="cat" aria-label="Category"></select>
@@ -68,7 +70,6 @@
 <option value="tvl">Sort: TVL</option>
 <option value="nph">Sort: net per hour</option>
 </select>
-<button type="button" id="export">Export CSV</button>
 </div>
 <p class="count" id="count"></p>
 <div class="tablewrap">
@@ -87,17 +88,19 @@
 <p class="note" id="evidence-note"></p>
 <h3>Value ladder — median miss of actual ÷ predicted market cap, lower is better</h3>
 <div class="tablewrap"><table id="value-ladder"></table></div>
-<h3>The category-effect search — every variant scored three ways, one adopted on the lowest combined miss</h3>
+<h3>The category-effect search — every variant scored three ways, one adopted</h3>
 <div class="tablewrap"><table id="value-probes"></table></div>
 <p class="note" id="value-probes-note"></p>
 <h3>Odds ladder — Brier score of the launch call, lower is better</h3>
 <div class="tablewrap"><table id="odds-ladder"></table></div>
 <h3>Odds coefficients — with the fit's own standard errors</h3>
 <div class="tablewrap"><table id="odds-coefs"></table></div>
+<h3>The launch question, raced two ways — both targets fitted and scored held-out</h3>
+<div class="tablewrap"><table id="odds-targets"></table></div>
+<p class="note" id="odds-targets-note"></p>
 <p class="note">Each standard error is the square root of the diagonal of the inverse
 information matrix of the fitted logistic regression — computed inside the fit. A |z|
-above roughly 2 reads as an effect the record pins down; below it, a direction at best.
-Rejected terms never reach this table.</p>
+above roughly 2 reads as an effect the record pins down; below it, a direction at best.</p>
 <h3>The launch record the odds fit learns from</h3>
 <div class="tablewrap"><table id="odds-buckets"></table></div>
 <h3>Odds calibration — what the fit said against what the record says</h3>
@@ -120,7 +123,8 @@ Rejected terms never reach this table.</p>
 <section id="view-live" hidden>
 <h2>Already trading — set aside, at the market's own prices</h2>
 <p class="note">These protocols have tokens. The radar never ranks them; the fits learn from
-the usable ones among them, and the board prices only what has not launched.</p>
+the usable ones among them, and the board prices only what has not launched. The last two
+columns are the value fit's report card on prices the market has already set.</p>
 <div class="tablewrap">
 <table id="live"></table>
 </div>
