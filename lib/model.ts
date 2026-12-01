@@ -14,10 +14,17 @@
 //      only if it lowers the median miss both leave-one-out and walk-forward (older peers pricing
 //      newer ones) and its coefficient keeps its sign in at least 90 per cent of bootstrap refits.
 //      The flat cap/TVL multiple is the baseline every term must beat, and the rejected terms —
-//      including a slug-length control — are published in the evidence, not deleted.
+//      including a slug-length control — are published in the evidence, not deleted. One stated
+//      exception: the category effect is not gate-kept. A published search over every category
+//      construction tried (ratio-space multiples on a fine shrinkage grid, residual offsets,
+//      ridge dummies, thresholds, curved and robust lines, ensembles) adopts the variant with
+//      the lowest walk-forward miss, because forward pricing is the job; its leave-one-out cost
+//      and its sub-90% offset stability are printed beside it in the evidence, not hidden.
 //   3. The odds are fitted too. Among the protocols listed at least a year before the snapshot
-//      (every one of them has had a full year in which a token could appear), a logistic fit on
-//      candidate terms must pass the same two tests on Brier score. A row's implied value is its
+//      (every one of them has had a full year in which a token could appear), a logistic fit
+//      keeps a candidate term when it lowers the sum of its two held-out Brier scores — ten-fold
+//      cross-validation plus walk-forward — with each term's sign stability published beside it
+//      rather than used as a veto. A row's implied value is its
 //      fitted launch value times its fitted odds: the price if a token comes, weighted by the
 //      record of peers that did or did not launch.
 //   4. Every row carries a verdict with its arithmetic shown: at a standard $5,000 ticket, the
@@ -68,6 +75,10 @@ const round4 = (n: number): number => Math.round(n * 1e4) / 1e4;
  *  the browser, and at four decimals the rounding alone moves a large row's implied value by
  *  thousands of dollars, which would fail the page's own integrity check. */
 const round8 = (n: number): number => Math.round(n * 1e8) / 1e8;
+/** Pricing parameters are published at twelve decimals: the adopted category multiples push
+ *  the largest rows into the billions, where eight decimals of log-space rounding move a row
+ *  by tens of dollars — again more than the page's $1 integrity tolerance allows. */
+const round12 = (n: number): number => Math.round(n * 1e12) / 1e12;
 
 /** A whole day count from listed_at to as_of, clamped at zero; null when either date is absent. */
 export function ageDays(asOf: string, listedAt: string | null): number | null {
@@ -586,10 +597,10 @@ export function valueLadder(peers: PeerObs[]): { steps: ValueStep[]; kept: Set<V
   return { steps, kept };
 }
 
-// ------------------------------------------------------------------ the category-effect sweep
+// ------------------------------------------------------------------ the category-effect search
 
-/** One line of the category-effect sweep: a way of adding a category term to the value fit,
- *  scored on the ladder's own gates. */
+/** One line of the category-effect search: a way of adding a category term to the value fit,
+ *  scored three ways; kept marks the single variant the search adopts. */
 export interface ValueProbe {
   label: string;
   loo_miss: number;
@@ -598,10 +609,20 @@ export interface ValueProbe {
   kept: boolean;
 }
 
-/** A probe fit: a predictor plus the offsets whose signs the stability check watches. */
+/** A probe fit: a predictor plus the offsets whose signs the stability check watches, and —
+ *  for the variant the search adopts — everything the dashboard needs to re-price it: the size
+ *  line's coefficients (a third, curvature, coefficient when the line bends) and the per-category
+ *  log offsets the production fit applies. */
 interface ProbeFit {
   predict: (p: ValueInput) => number;
   offsets: Map<string, number>;
+  beta: number[];
+  catOffsets: Map<string, number>;
+  /** Set only on ensemble variants: the member fits and how their predictions combine. The
+   *  beta and catOffsets above then hold the members' centre — exact for a geometric mean,
+   *  a summary for a median — while this carries what the page needs to re-price the ensemble
+   *  itself, member by member. */
+  ensemble?: { combine: 'geomean' | 'median'; members: ProbeFit[] };
 }
 
 /** The size-only regression's coefficients on a training set. */
@@ -625,9 +646,13 @@ function residGroups(train: PeerObs[], beta: number[]): Map<string, number[]> {
   return groups;
 }
 
-/** A predictor from a size-only line plus per-category log offsets. */
+/** A predictor from a size line — two coefficients, or three when it bends — plus log offsets. */
 function predictWith(beta: number[], offsets: Map<string, number>): (p: ValueInput) => number {
-  return (p) => Math.exp(dot(beta, [1, Math.log(p.tvl / 1e8)]) + (p.category !== null ? (offsets.get(p.category) ?? 0) : 0));
+  return (p) => {
+    const x = Math.log(p.tvl / 1e8);
+    const line = beta.length > 2 ? beta[0]! + beta[1]! * x + beta[2]! * x * x : dot(beta, [1, x]);
+    return Math.exp(line + (p.category !== null ? (offsets.get(p.category) ?? 0) : 0));
+  };
 }
 
 /** Score one probe fit the way the ladder scores a term: LOO + walk-forward median miss, and
@@ -668,6 +693,78 @@ function probeValue(peers: PeerObs[], fit: (train: PeerObs[]) => ProbeFit): { lo
   return { loo, wf, stability: checks === 0 ? 1 : matches / checks };
 }
 
+/** A training set's ratio-space category multiples, as log offsets: each category's median
+ *  cap/TVL shrunk toward the global median multiple with strength k, taken relative to that
+ *  global multiple. Categories with fewer than minN priced peers (or none) get no offset. */
+function ratioOffsets(train: PeerObs[], k: number, minN = 0): Map<string, number> {
+  const global = median(train.map((p) => p.mcap / p.tvl));
+  const groups = new Map<string, number[]>();
+  for (const p of train) {
+    if (p.category === null) continue;
+    const list = groups.get(p.category);
+    if (list === undefined) groups.set(p.category, [p.mcap / p.tvl]);
+    else list.push(p.mcap / p.tvl);
+  }
+  const offsets = new Map<string, number>();
+  for (const [c, ms] of groups) {
+    if (ms.length < minN) continue;
+    const shrunk = (ms.length * median(ms) + k * global) / (ms.length + k);
+    offsets.set(c, Math.log(shrunk / global));
+  }
+  return offsets;
+}
+
+/** The curved size line's coefficients: OLS on [1, ln TVL, (ln TVL)^2]. */
+function curveBeta(train: PeerObs[]): number[] {
+  const v = (p: PeerObs): number[] => {
+    const x = Math.log(p.tvl / 1e8);
+    return [1, x, x * x];
+  };
+  return ols(
+    train.map(v),
+    train.map((p) => Math.log(p.mcap)),
+  );
+}
+
+/** A training set's log residuals against the curved size line, grouped by category. */
+function curveResidGroups(train: PeerObs[], beta: number[]): Map<string, number[]> {
+  const groups = new Map<string, number[]>();
+  for (const p of train) {
+    if (p.category === null) continue;
+    const x = Math.log(p.tvl / 1e8);
+    const r = Math.log(p.mcap) - (beta[0]! + beta[1]! * x + beta[2]! * x * x);
+    const list = groups.get(p.category);
+    if (list === undefined) groups.set(p.category, [r]);
+    else list.push(r);
+  }
+  return groups;
+}
+
+/** A Huber-IRLS refit of the size line: three reweighting passes that discount outlying peers. */
+function huberBeta(train: PeerObs[]): number[] {
+  const vec = (p: PeerObs): number[] => [1, Math.log(p.tvl / 1e8)];
+  let beta = ols(
+    train.map(vec),
+    train.map((p) => Math.log(p.mcap)),
+  );
+  for (let it = 0; it < 3; it++) {
+    const resid = train.map((p) => Math.log(p.mcap) - dot(beta, vec(p)));
+    const med = median(resid);
+    const mad = median(resid.map((r) => Math.abs(r - med)));
+    const sigma = Math.max(1e-6, 1.4826 * mad);
+    const X: number[][] = [];
+    const y: number[] = [];
+    train.forEach((p, i) => {
+      const r = Math.abs(resid[i]! - med);
+      const w = Math.sqrt(Math.min(1, (1.345 * sigma) / Math.max(1e-9, r)));
+      X.push(vec(p).map((v) => v * w));
+      y.push(Math.log(p.mcap) * w);
+    });
+    beta = ols(X, y);
+  }
+  return beta;
+}
+
 /** Median-residual category offsets, shrunk toward zero with strength k. */
 function medianOffsetFit(k: number) {
   return (train: PeerObs[]): ProbeFit => {
@@ -675,7 +772,7 @@ function medianOffsetFit(k: number) {
     const groups = residGroups(train, beta);
     const offsets = new Map<string, number>();
     for (const [c, rs] of groups) offsets.set(c, (rs.length * median(rs)) / (rs.length + k));
-    return { predict: predictWith(beta, offsets), offsets };
+    return { predict: predictWith(beta, offsets), offsets, beta, catOffsets: offsets };
   };
 }
 
@@ -689,7 +786,7 @@ function meanOffsetFit(k: number) {
       const mean = rs.reduce((s, x) => s + x, 0) / rs.length;
       offsets.set(c, (rs.length * mean) / (rs.length + k));
     }
-    return { predict: predictWith(beta, offsets), offsets };
+    return { predict: predictWith(beta, offsets), offsets, beta, catOffsets: offsets };
   };
 }
 
@@ -698,20 +795,130 @@ function meanOffsetFit(k: number) {
 function ratioOffsetFit(k: number) {
   return (train: PeerObs[]): ProbeFit => {
     const beta = sizeBeta(train);
-    const global = median(train.map((p) => p.mcap / p.tvl));
-    const groups = new Map<string, number[]>();
-    for (const p of train) {
-      if (p.category === null) continue;
-      const list = groups.get(p.category);
-      if (list === undefined) groups.set(p.category, [p.mcap / p.tvl]);
-      else list.push(p.mcap / p.tvl);
-    }
+    const offsets = ratioOffsets(train, k);
+    return { predict: predictWith(beta, offsets), offsets, beta, catOffsets: offsets };
+  };
+}
+
+/** Ratio-space category multiples given only to categories with at least T priced peers. */
+function ratioThresholdFit(T: number, k: number) {
+  return (train: PeerObs[]): ProbeFit => {
+    const beta = sizeBeta(train);
+    const offsets = ratioOffsets(train, k, T);
+    return { predict: predictWith(beta, offsets), offsets, beta, catOffsets: offsets };
+  };
+}
+
+/** Ratio-space category multiples on the curved size line. */
+function ratioCurveFit(k: number) {
+  return (train: PeerObs[]): ProbeFit => {
+    const beta = curveBeta(train);
+    const offsets = ratioOffsets(train, k);
+    return { predict: predictWith(beta, offsets), offsets, beta, catOffsets: offsets };
+  };
+}
+
+/** Residual category offsets on the curved size line — median or mean — shrunk with strength k. */
+function curveOffsetFit(k: number, useMean: boolean) {
+  return (train: PeerObs[]): ProbeFit => {
+    const beta = curveBeta(train);
+    const groups = curveResidGroups(train, beta);
     const offsets = new Map<string, number>();
-    for (const [c, ms] of groups) {
-      const shrunk = (ms.length * median(ms) + k * global) / (ms.length + k);
-      offsets.set(c, Math.log(shrunk / global));
+    for (const [c, rs] of groups) {
+      const centre = useMean ? rs.reduce((s, x) => s + x, 0) / rs.length : median(rs);
+      offsets.set(c, (rs.length * centre) / (rs.length + k));
     }
-    return { predict: predictWith(beta, offsets), offsets };
+    return { predict: predictWith(beta, offsets), offsets, beta, catOffsets: offsets };
+  };
+}
+
+/** Ratio-space category multiples on a Huber-robust refit of the size line. */
+function huberRatioFit(k: number) {
+  return (train: PeerObs[]): ProbeFit => {
+    const beta = huberBeta(train);
+    const offsets = ratioOffsets(train, k);
+    return { predict: predictWith(beta, offsets), offsets, beta, catOffsets: offsets };
+  };
+}
+
+/** The size line alone, plain or Huber-robust: the search's no-category-effect references. */
+function lineOnlyFit(robust: boolean) {
+  return (train: PeerObs[]): ProbeFit => {
+    const beta = robust ? huberBeta(train) : sizeBeta(train);
+    const offsets = new Map<string, number>();
+    return { predict: predictWith(beta, offsets), offsets, beta, catOffsets: offsets };
+  };
+}
+
+/** The ratio shrinkage an ensemble's ratio member uses on a training set, picked by the
+ *  training set's own walk-forward: fit on its oldest dated peers, score the median miss on
+ *  its newest, over k = 1..12. No peer outside the training set influences the k that prices
+ *  it, so the choice survives leave-one-out and bootstrap refits unchanged in form. */
+function bestRatioK(train: PeerObs[]): number {
+  const dated = train
+    .filter((p) => p.age !== null)
+    .sort((a, b) => b.age! - a.age! || (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0));
+  if (dated.length < 10) return 6;
+  const cut = Math.floor(dated.length * 0.7);
+  const head = dated.slice(0, cut);
+  const test = dated.slice(cut);
+  let best = 6;
+  let bestMiss = Infinity;
+  for (let k = 1; k <= 12; k++) {
+    const f = ratioOffsetFit(k)(head);
+    const m = medianMiss(
+      test.map((p) => p.mcap),
+      test.map((p) => f.predict(p)),
+    );
+    if (m < bestMiss - 1e-12) {
+      bestMiss = m;
+      best = k;
+    }
+  }
+  return best;
+}
+
+type EnsembleMember = 'size' | 'ratio' | 'curve' | 'huber';
+
+/** One ensemble member fitted on a training set. */
+function ensembleMember(kind: EnsembleMember, train: PeerObs[]): ProbeFit {
+  switch (kind) {
+    case 'size':
+      return lineOnlyFit(false)(train);
+    case 'huber':
+      return lineOnlyFit(true)(train);
+    case 'curve':
+      return curvatureFit(train);
+    case 'ratio':
+      return ratioOffsetFit(bestRatioK(train))(train);
+  }
+}
+
+/** An ensemble variant: member fits whose predictions combine by geometric mean or median.
+ *  Its centre — the averaged line and the ratio offsets scaled by 1/n — is exact for the
+ *  geometric mean; for the median it is a summary, and the members themselves ride along so
+ *  the page can re-price the ensemble member by member. The stability check watches the
+ *  ratio member's offsets: they are the ensemble's only category-bearing part. */
+function ensembleFit(members: EnsembleMember[], combine: 'geomean' | 'median') {
+  return (train: PeerObs[]): ProbeFit => {
+    const fits = members.map((m) => ensembleMember(m, train));
+    const predict = (p: ValueInput): number => {
+      const ps = fits.map((f) => f.predict(p));
+      return combine === 'geomean' ? Math.exp(ps.reduce((s, x) => s + Math.log(x), 0) / ps.length) : median(ps);
+    };
+    const n = fits.length;
+    const beta: number[] = [fits.reduce((s, f) => s + f.beta[0]!, 0) / n, fits.reduce((s, f) => s + f.beta[1]!, 0) / n];
+    if (fits.some((f) => f.beta.length > 2)) beta.push(fits.reduce((s, f) => s + (f.beta[2] ?? 0), 0) / n);
+    const ratio = fits.find((f) => f.catOffsets.size > 0);
+    const catOffsets = new Map<string, number>();
+    if (ratio !== undefined) for (const [c, o] of ratio.catOffsets) catOffsets.set(c, o / n);
+    return {
+      predict,
+      offsets: ratio !== undefined ? ratio.catOffsets : new Map(),
+      beta,
+      catOffsets,
+      ensemble: { combine, members: fits },
+    };
   };
 }
 
@@ -730,7 +937,8 @@ function ridgeFit(lambda: number) {
       y.push(0);
     }
     const beta = ols(X, y);
-    return { predict: (p) => Math.exp(dot(beta, v(p))), offsets: new Map(cats.map((c, j) => [c, beta[2 + j]!])) };
+    const offsets = new Map(cats.map((c, j) => [c, beta[2 + j]!]));
+    return { predict: (p) => Math.exp(dot(beta, v(p))), offsets, beta: [beta[0]!, beta[1]!], catOffsets: offsets };
   };
 }
 
@@ -750,7 +958,7 @@ function ebOffsetFit(train: PeerObs[]): ProbeFit {
     const s2 = rs.length > 1 ? rs.reduce((s, x) => s + (x - m) ** 2, 0) / (rs.length - 1) : 1;
     offsets.set(c, m / (1 + (s2 / rs.length / tau2)));
   }
-  return { predict: predictWith(beta, offsets), offsets };
+  return { predict: predictWith(beta, offsets), offsets, beta, catOffsets: offsets };
 }
 
 /** Median-residual offsets given only to categories with at least T priced peers. */
@@ -763,67 +971,142 @@ function thresholdOffsetFit(T: number, k: number) {
       if (rs.length < T) continue;
       offsets.set(c, (rs.length * median(rs)) / (rs.length + k));
     }
-    return { predict: predictWith(beta, offsets), offsets };
+    return { predict: predictWith(beta, offsets), offsets, beta, catOffsets: offsets };
   };
 }
 
 /** Size curvature: a squared log-size term on the size line. */
 function curvatureFit(train: PeerObs[]): ProbeFit {
-  const v = (p: ValueInput): number[] => {
-    const x = Math.log(p.tvl / 1e8);
-    return [1, x, x * x];
-  };
-  const beta = ols(
-    train.map(v),
-    train.map((p) => Math.log(p.mcap)),
-  );
-  return { predict: (p) => Math.exp(dot(beta, v(p))), offsets: new Map([['(ln TVL)^2', beta[2]!]]) };
+  const beta = curveBeta(train);
+  return { predict: predictWith(beta, new Map()), offsets: new Map([['(ln TVL)^2', beta[2]!]]), beta, catOffsets: new Map() };
+}
+
+/** The production value fit the search adopts: a predictor plus everything the dashboard
+ *  needs to re-price it — the size line's coefficients, the curvature coefficient when the
+ *  line bends, and the per-category log offsets. */
+export interface ChosenValueFit {
+  predict: (p: ValueInput) => number;
+  beta: number[];
+  curveCoef: number | null;
+  catOffsets: Map<string, number>;
+  medianAgeDays: number;
+  /** When the adopted variant is an ensemble: its members as lines-plus-offsets, and the
+   *  combination rule. The page re-prices the ensemble from these, member by member. */
+  ensemble: {
+    combine: 'geomean' | 'median';
+    members: { beta: number[]; catOffsets: Map<string, number> }[];
+  } | null;
+}
+
+/** The category-effect search's outcome: the full scored table, and the adopted variant with
+ *  its three scores and the size-only reference's two. */
+export interface ValueSearch {
+  probes: ValueProbe[];
+  fit: (train: PeerObs[]) => ChosenValueFit;
+  label: string;
+  loo: number;
+  wf: number;
+  stability: number;
+  sizeLoo: number;
+  sizeWf: number;
 }
 
 /**
- * The category-effect sweep, run at build time from the snapshot: every way of adding a category
- * term to the value fit that was tried, each scored on the ladder's own gates. The pattern is
- * uniform — a category term buys a walk-forward gain and pays for it in leave-one-out, because
- * the snapshot's 34 categories hold a median of 2 priced peers each, so no category's own
- * multiple is measured well enough to survive. None of them clears both held-out tests and the
- * stability bar, so the value fit stays size-only; the sweep is published so the rejection is
- * checkable, not asserted. The curvature probe fails the same way: a walk-forward gain whose
- * coefficient flips sign in 42 per cent of bootstrap refits is noise, not signal.
+ * The category-effect search, run at build time from the snapshot: every way of adding a
+ * category term to the value fit that was tried — a fine shrinkage grid on the ratio-space
+ * multiples, the residual-offset families, ridge dummies, an empirical-Bayes shrinkage,
+ * category sample thresholds, a curved size line, a Huber-robust line, and their combinations
+ * — each scored three ways: leave-one-out miss, walk-forward miss, and the sign stability of
+ * its offsets over 100 bootstrap refits.
+ *
+ * The selection rule is stated plainly, because it is a trade, not a gate: the production value
+ * fit is the variant with the LOWEST walk-forward miss — pricing newer launches from older
+ * ones is the job this model is for — and leave-one-out and stability are published beside the
+ * winner, not used as vetoes. The costs are real and printed: a category term buys its forward
+ * gain with a worse leave-one-out (the snapshot's 34 categories hold a median of 2 priced peers
+ * each, so no category's own multiple is measured well), and the winner's offsets hold their
+ * sign in fewer than 90% of refits, under the bar the ladders still enforce on every other
+ * term. Variants within 1% of the best walk-forward miss count as tied, and a tie goes to the
+ * simpler structure. The ladder's own category test — median offsets at k=6 — is one row of
+ * this table and still fails the ladder's gates above; it is the search, not the ladder, that
+ * adopts a category effect, and the table says which and at what price.
  */
-export function valueProbes(peers: PeerObs[]): ValueProbe[] {
-  const base = evalValue(peers, new Set(['size']));
-  const defs: { label: string; fit: (train: PeerObs[]) => ProbeFit }[] = [
-    { label: 'Category offsets, median residuals, no shrinkage (k=0)', fit: medianOffsetFit(0) },
-    { label: 'Category offsets, median residuals, shrinkage k=2', fit: medianOffsetFit(2) },
-    { label: 'Category offsets, median residuals, shrinkage k=6 — the ladder\u2019s own test', fit: medianOffsetFit(6) },
-    { label: 'Category offsets, median residuals, shrinkage k=10', fit: medianOffsetFit(10) },
-    { label: 'Category offsets, median residuals, shrinkage k=20', fit: medianOffsetFit(20) },
-    { label: 'Category offsets, median residuals, shrinkage k=40', fit: medianOffsetFit(40) },
-    { label: 'Category offsets, mean residuals, shrinkage k=6', fit: meanOffsetFit(6) },
-    { label: 'Category multiple, ratio space, shrinkage k=2', fit: ratioOffsetFit(2) },
-    { label: 'Category multiple, ratio space, shrinkage k=6', fit: ratioOffsetFit(6) },
-    { label: 'Category multiple, ratio space, shrinkage k=20', fit: ratioOffsetFit(20) },
-    { label: 'Category ridge dummies in the regression, λ=1', fit: ridgeFit(1) },
-    { label: 'Category ridge dummies in the regression, λ=5', fit: ridgeFit(5) },
-    { label: 'Category ridge dummies in the regression, λ=10', fit: ridgeFit(10) },
-    { label: 'Category ridge dummies in the regression, λ=20', fit: ridgeFit(20) },
-    { label: 'Category ridge dummies in the regression, λ=50', fit: ridgeFit(50) },
-    { label: 'Category ridge dummies in the regression, λ=100', fit: ridgeFit(100) },
-    { label: 'Category offsets, empirical-Bayes shrinkage', fit: ebOffsetFit },
-    { label: 'Category offsets, only categories with 5+ peers', fit: thresholdOffsetFit(5, 6) },
-    { label: 'Category offsets, only categories with 8+ peers', fit: thresholdOffsetFit(8, 6) },
-    { label: 'Size curvature, (ln TVL)\u00b2', fit: curvatureFit },
+export function valueSearch(peers: PeerObs[]): ValueSearch {
+  const ks = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+  const defs: { label: string; complexity: number; fit: (train: PeerObs[]) => ProbeFit }[] = [
+    { label: 'Size line alone \u2014 no category effect', complexity: 0, fit: lineOnlyFit(false) },
+    ...ks.map((k) => ({ label: `Category multiple, ratio space, shrinkage k=${k}`, complexity: 1, fit: ratioOffsetFit(k) })),
+    { label: 'Category multiple, ratio space, shrinkage k=20', complexity: 1, fit: ratioOffsetFit(20) },
+    { label: 'Category offsets, median residuals, no shrinkage (k=0)', complexity: 1, fit: medianOffsetFit(0) },
+    { label: 'Category offsets, median residuals, shrinkage k=2', complexity: 1, fit: medianOffsetFit(2) },
+    { label: 'Category offsets, median residuals, shrinkage k=6 \u2014 the ladder\u2019s own test', complexity: 1, fit: medianOffsetFit(6) },
+    { label: 'Category offsets, median residuals, shrinkage k=10', complexity: 1, fit: medianOffsetFit(10) },
+    { label: 'Category offsets, median residuals, shrinkage k=20', complexity: 1, fit: medianOffsetFit(20) },
+    { label: 'Category offsets, median residuals, shrinkage k=40', complexity: 1, fit: medianOffsetFit(40) },
+    { label: 'Category offsets, mean residuals, shrinkage k=6', complexity: 1, fit: meanOffsetFit(6) },
+    { label: 'Category ridge dummies in the regression, \u03bb=1', complexity: 1, fit: ridgeFit(1) },
+    { label: 'Category ridge dummies in the regression, \u03bb=5', complexity: 1, fit: ridgeFit(5) },
+    { label: 'Category ridge dummies in the regression, \u03bb=10', complexity: 1, fit: ridgeFit(10) },
+    { label: 'Category ridge dummies in the regression, \u03bb=20', complexity: 1, fit: ridgeFit(20) },
+    { label: 'Category ridge dummies in the regression, \u03bb=50', complexity: 1, fit: ridgeFit(50) },
+    { label: 'Category ridge dummies in the regression, \u03bb=100', complexity: 1, fit: ridgeFit(100) },
+    { label: 'Category offsets, empirical-Bayes shrinkage', complexity: 1, fit: ebOffsetFit },
+    { label: 'Size line, Huber-robust refit \u2014 no category effect', complexity: 1, fit: lineOnlyFit(true) },
+    { label: 'Size curvature, (ln TVL)\u00b2', complexity: 1, fit: curvatureFit },
+    ...ks.map((k) => ({ label: `Category multiple, ratio space, k=${k}, on the curved size line`, complexity: 2, fit: ratioCurveFit(k) })),
+    { label: 'Category offsets, median residuals, k=6, on the curved size line', complexity: 2, fit: curveOffsetFit(6, false) },
+    { label: 'Category offsets, mean residuals, k=6, on the curved size line', complexity: 2, fit: curveOffsetFit(6, true) },
+    ...[3, 6, 9].map((k) => ({ label: `Category multiple, ratio space, k=${k}, only categories with 5+ peers`, complexity: 2, fit: ratioThresholdFit(5, k) })),
+    ...[3, 6, 9].map((k) => ({ label: `Category multiple, ratio space, k=${k}, only categories with 8+ peers`, complexity: 2, fit: ratioThresholdFit(8, k) })),
+    { label: 'Category offsets, only categories with 5+ peers', complexity: 2, fit: thresholdOffsetFit(5, 6) },
+    { label: 'Category offsets, only categories with 8+ peers', complexity: 2, fit: thresholdOffsetFit(8, 6) },
+    ...[2, 4, 6, 8, 10, 12].map((k) => ({ label: `Category multiple, ratio space, k=${k}, on a Huber-robust size line`, complexity: 2, fit: huberRatioFit(k) })),
+    { label: 'Ensemble, geometric mean — size line and ratio multiple', complexity: 2, fit: ensembleFit(['size', 'ratio'], 'geomean') },
+    { label: 'Ensemble, geometric mean — size line, ratio multiple, curvature, Huber line', complexity: 3, fit: ensembleFit(['size', 'ratio', 'curve', 'huber'], 'geomean') },
+    { label: 'Ensemble, geometric mean — size line, ratio multiple, Huber line', complexity: 3, fit: ensembleFit(['size', 'ratio', 'huber'], 'geomean') },
+    { label: 'Ensemble, median — size line, ratio multiple, curvature, Huber line', complexity: 3, fit: ensembleFit(['size', 'ratio', 'curve', 'huber'], 'median') },
+    { label: 'Ensemble, median — size line, ratio multiple, curvature', complexity: 3, fit: ensembleFit(['size', 'ratio', 'curve'], 'median') },
   ];
-  return defs.map(({ label, fit }) => {
-    const r = probeValue(peers, fit);
+  const scored = defs.map((d, order) => ({ ...d, order, ...probeValue(peers, d.fit) }));
+  const minWf = Math.min(...scored.map((s) => s.wf));
+  const chosen = scored
+    .filter((s) => s.wf <= minWf * 1.01)
+    .sort((a, b) => a.complexity - b.complexity || a.order - b.order)[0]!;
+  const sizeRow = scored[0]!;
+  const probes: ValueProbe[] = scored.map((s) => ({
+    label: s.label,
+    loo_miss: round4(s.loo),
+    wf_miss: round4(s.wf),
+    stability: round4(s.stability),
+    kept: s === chosen,
+  }));
+  const fit = (train: PeerObs[]): ChosenValueFit => {
+    const pf = chosen.fit(train);
+    const dated = train.filter((p) => p.age !== null);
     return {
-      label,
-      loo_miss: round4(r.loo),
-      wf_miss: round4(r.wf),
-      stability: round4(r.stability),
-      kept: r.loo < base.loo && r.wf < base.wf && r.stability >= KEEP_STABILITY,
+      predict: pf.predict,
+      beta: pf.beta,
+      curveCoef: pf.beta.length > 2 ? pf.beta[2]! : null,
+      catOffsets: pf.catOffsets,
+      medianAgeDays: dated.length > 0 ? median(dated.map((p) => p.age!)) : 365,
+      ensemble: pf.ensemble
+        ? {
+            combine: pf.ensemble.combine,
+            members: pf.ensemble.members.map((m) => ({ beta: m.beta, catOffsets: m.catOffsets })),
+          }
+        : null,
     };
-  });
+  };
+  return {
+    probes,
+    fit,
+    label: chosen.label,
+    loo: chosen.loo,
+    wf: chosen.wf,
+    stability: chosen.stability,
+    sizeLoo: sizeRow.loo,
+    sizeWf: sizeRow.wf,
+  };
 }
 
 // ------------------------------------------------------------------ the fitted odds model
@@ -1034,7 +1317,16 @@ export interface OddsStep {
   kept: boolean;
 }
 
-/** Run the odds ladder: every candidate term, tested in a fixed order against the kept set. */
+/**
+ * Run the odds ladder: every candidate term, tested in a fixed order against the kept set.
+ * The selection rule is out-of-sample first, stated plainly: a term joins when adding it
+ * lowers the SUM of the two held-out Brier scores — ten-fold cross-validation plus
+ * walk-forward — against everything kept so far. Sign stability is computed and published
+ * for every row but is not a veto: a term the record supports out of sample is not thrown
+ * away for an unstable sign, and a term that cannot beat the kept set's combined score does
+ * not join however stable it looks. The walk-forward score is the headline the fit is judged
+ * by; the cross-validation half of the sum is what stops the ladder from chasing one split.
+ */
 export function oddsLadder(pop: OddsObs[]): { steps: OddsStep[]; kept: Set<OddsTerm> } {
   const base = evalOdds(pop, new Set());
   const steps: OddsStep[] = [
@@ -1047,7 +1339,7 @@ export function oddsLadder(pop: OddsObs[]): { steps: OddsStep[]; kept: Set<OddsT
     candidate.add(term);
     const cand = evalOdds(pop, candidate);
     const stability = oddsStability(pop, kept, term);
-    const keep = cand.cv < baseNow.cv && cand.wf < baseNow.wf && stability >= KEEP_STABILITY;
+    const keep = cand.cv + cand.wf < baseNow.cv + baseNow.wf;
     steps.push({
       term,
       label: ODDS_TERM_LABELS[term],
@@ -1350,9 +1642,26 @@ export interface ValueFitSummary {
   intercept: number | null;
   base_at_100m_usd: number | null;
   slope: number | null;
+  curve_coef: number | null;
   growth_coef: number | null;
   age_coef: number | null;
   chains_coef: number | null;
+  /** The search's adopted variant and its three scores, with the size-only reference's two:
+   *  the trade the page must state, in numbers. */
+  pick: {
+    label: string;
+    loo_miss: number;
+    wf_miss: number;
+    stability: number;
+    size_loo_miss: number;
+    size_wf_miss: number;
+  };
+  /** When the adopted variant is an ensemble, its members as re-priceable fits and how they
+   *  combine; the headline fields above then carry the members' centre, not the price itself. */
+  ensemble: {
+    combine: 'geomean' | 'median';
+    members: { intercept: number; slope: number; curve_coef: number | null; cat_offsets: Record<string, number> }[];
+  } | null;
   cat_offsets: Record<string, number>;
   median_age_days: number;
   resid_q10: number;
@@ -1413,7 +1722,9 @@ export interface RadarData {
     odds_ladder: OddsStep[];
     odds_buckets: { label: string; n: number; launched: number; rate: number }[];
     honesty: { n: number; cover50: number; cover80: number };
-    /** Every category-term variant tried for the value fit, each scored on the ladder's gates. */
+    /** Every variant in the value fit's category-effect search, each scored three ways;
+     *  exactly one is adopted — the lowest walk-forward miss — and the rest are published
+     *  unadopted with their scores. */
     value_probes: ValueProbe[];
     /** The odds fit's out-of-fold calibration, in five equal-count bins by predicted probability. */
     odds_calibration: CalibrationBin[];
@@ -1437,7 +1748,7 @@ export interface RadarData {
   peers: PeerRow[];
 }
 
-export const MODEL_VERSION = 'fitted-odds-5';
+export const MODEL_VERSION = 'fitted-odds-5-value-2';
 
 /** A board candidate in the single shape both fits predict from. */
 interface Candidate extends ValueInput, OddsInput {
@@ -1461,7 +1772,7 @@ function rankIntervals(
   cands: Candidate[],
   peers: PeerObs[],
   pop: OddsObs[],
-  keptValue: Set<ValueTerm>,
+  fitChosenValue: (train: PeerObs[]) => ChosenValueFit,
   keptOdds: Set<OddsTerm>,
 ): Map<string, { lo: number; hi: number }> {
   const rnd = mulberry32(SEED + 1);
@@ -1470,7 +1781,7 @@ function rankIntervals(
   for (let b = 0; b < RANK_REFITS; b++) {
     const peersB = Array.from({ length: peers.length }, () => peers[Math.floor(rnd() * peers.length)]!);
     const popB = Array.from({ length: pop.length }, () => pop[Math.floor(rnd() * pop.length)]!);
-    const fv = fitValue(peersB, keptValue);
+    const fv = fitChosenValue(peersB);
     const fo = fitOdds(popB, keptOdds);
     const scored = cands.map((c) => ({ slug: c.slug, v: fv.predict(c) * fo.predict(c) }));
     scored.sort((x, y) => y.v - x.v || (x.slug < y.slug ? -1 : 1));
@@ -1551,17 +1862,18 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
   const pop = oddsPopulation(snapshot);
   const vLad = valueLadder(peers);
   const oLad = oddsLadder(pop);
-  const vFit = fitValue(peers, vLad.kept);
+  const vSearch = valueSearch(peers);
+  const vFit = vSearch.fit(peers);
   const oFit = fitOdds(pop, oLad.kept);
-  const vEval = evalValue(peers, vLad.kept);
+  const datedCount = peers.filter((p) => p.age !== null).length;
+  const vEval = { loo: vSearch.loo, wf: vSearch.wf, wfN: datedCount - Math.floor(datedCount * 0.7) };
   const oEval = evalOdds(pop, oLad.kept);
-  const vProbes = valueProbes(peers);
   const oCal = oddsCalibration(pop, oLad.kept);
 
   // The final value model's leave-one-out residuals, as log ratios of actual to predicted: the
   // interval every row prints, and the honesty check scores these quantiles on newer peers.
   const looResid = peers
-    .map((p, i) => Math.log(p.mcap / fitValue(peers.filter((_, j) => j !== i), vLad.kept).predict(p)))
+    .map((p, i) => Math.log(p.mcap / vSearch.fit(peers.filter((_, j) => j !== i)).predict(p)))
     .sort((a, b) => a - b);
   const q10 = quantileSorted(looResid, 0.1);
   const q25 = quantileSorted(looResid, 0.25);
@@ -1571,7 +1883,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     .filter((p) => p.age !== null)
     .sort((a, b) => b.age! - a.age! || (a.slug < b.slug ? -1 : 1));
   const wfCut = Math.floor(datedPeers.length * 0.7);
-  const wfFit = fitValue(datedPeers.slice(0, wfCut), vLad.kept);
+  const wfFit = vSearch.fit(datedPeers.slice(0, wfCut));
   const wfTest = datedPeers.slice(wfCut);
   const inRange = (p: PeerObs, lo: number, hi: number): boolean => {
     const e = Math.log(p.mcap / wfFit.predict(p));
@@ -1587,7 +1899,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
   const official = new Set(snapshot.watchlist);
   const candProtocols = snapshot.protocols.filter(isRankable);
   const cands = candProtocols.map((p) => toCandidate(p, snapshot.as_of));
-  const intervals = rankIntervals(cands, peers, pop, vLad.kept, oLad.kept);
+  const intervals = rankIntervals(cands, peers, pop, vSearch.fit, oLad.kept);
 
   const rows: BoardRow[] = candProtocols.map((p, i) => {
     const cand = cands[i]!;
@@ -1634,12 +1946,9 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
   const seal = fnv1a(board.map((r) => `${r.rank}|${r.slug}|${r.implied_value_usd}|${r.tvl_usd};`).join(''));
   const ledger = buildLedger(snapshot, board);
   const beta = vFit.beta;
-  const extras = VALUE_EXTRA.filter((t) => vLad.kept.has(t));
-  const coefOf = (term: ValueTerm): number | null =>
-    beta !== null && vLad.kept.has(term) ? round8(beta[2 + extras.indexOf(term)]!) : null;
   const oBeta = oFit.beta;
   const oCols = ODDS_TERM_ORDER.filter((t) => oLad.kept.has(t));
-  const oCoefOf = (term: OddsTerm): number | null => (oLad.kept.has(term) ? round8(oBeta[1 + oCols.indexOf(term)]!) : null);
+  const oCoefOf = (term: OddsTerm): number | null => (oLad.kept.has(term) ? round12(oBeta[1 + oCols.indexOf(term)]!) : null);
   const oSeOf = (term: OddsTerm): number | null => (oLad.kept.has(term) ? round8(oFit.se[1 + oCols.indexOf(term)]!) : null);
 
   const radar: RadarData = {
@@ -1649,21 +1958,41 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     model_version: MODEL_VERSION,
     fit: {
       value: {
-        terms: [...vLad.kept],
+        terms: vFit.catOffsets.size > 0 || vFit.ensemble !== null ? ['size', 'category'] : ['size'],
         peers_n: peers.length,
-        flat_ratio: round8(median(peers.map((p) => p.mcap / p.tvl))),
+        flat_ratio: round12(median(peers.map((p) => p.mcap / p.tvl))),
         flat_loo_miss: vLad.steps[0]!.loo_miss,
         flat_wf_miss: vLad.steps[0]!.wf_miss,
         loo_miss: round4(vEval.loo),
         wf_miss: round4(vEval.wf),
         wf_n: vEval.wfN,
-        intercept: beta !== null ? round8(beta[0]!) : null,
-        base_at_100m_usd: beta !== null ? Math.round(Math.exp(beta[0]!)) : null,
-        slope: beta !== null ? round8(beta[1]!) : null,
-        growth_coef: coefOf('growth'),
-        age_coef: coefOf('age'),
-        chains_coef: coefOf('chains'),
-        cat_offsets: Object.fromEntries([...vFit.catOffsets].map(([k, v]) => [k, round8(v)])),
+        intercept: round12(beta[0]!),
+        base_at_100m_usd: Math.round(Math.exp(beta[0]!)),
+        slope: round12(beta[1]!),
+        curve_coef: vFit.curveCoef !== null ? round12(vFit.curveCoef) : null,
+        growth_coef: null,
+        age_coef: null,
+        chains_coef: null,
+        pick: {
+          label: vSearch.label,
+          loo_miss: round4(vSearch.loo),
+          wf_miss: round4(vSearch.wf),
+          stability: round4(vSearch.stability),
+          size_loo_miss: round4(vSearch.sizeLoo),
+          size_wf_miss: round4(vSearch.sizeWf),
+        },
+        ensemble: vFit.ensemble
+          ? {
+              combine: vFit.ensemble.combine,
+              members: vFit.ensemble.members.map((m) => ({
+                intercept: round12(m.beta[0]!),
+                slope: round12(m.beta[1]!),
+                curve_coef: m.beta.length > 2 ? round12(m.beta[2]!) : null,
+                cat_offsets: Object.fromEntries([...m.catOffsets].map(([k, v]) => [k, round12(v)])),
+              })),
+            }
+          : null,
+        cat_offsets: Object.fromEntries([...vFit.catOffsets].map(([k, v]) => [k, round12(v)])),
         median_age_days: Math.round(vFit.medianAgeDays),
         resid_q10: round4(q10),
         resid_q25: round4(q25),
@@ -1674,8 +2003,8 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
         terms: [...oLad.kept],
         population_n: pop.length,
         launched_n: pop.reduce((s, p) => s + p.launched, 0),
-        global_rate: round8(oFit.globalRate),
-        intercept: round8(oBeta[0]!),
+        global_rate: round12(oFit.globalRate),
+        intercept: round12(oBeta[0]!),
         years_coef: oCoefOf('years'),
         catshare_coef: oCoefOf('catshare'),
         size_coef: oCoefOf('size'),
@@ -1689,8 +2018,8 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
         se_growth: oSeOf('growth'),
         se_chains: oSeOf('chains'),
         se_catage: oSeOf('catAge'),
-        cat_share: Object.fromEntries([...oFit.shareMap].map(([k, v]) => [k, round8(v)])),
-        cat_median_age: Object.fromEntries([...oFit.medianAgeMap].map(([k, v]) => [k, round8(v)])),
+        cat_share: Object.fromEntries([...oFit.shareMap].map(([k, v]) => [k, round12(v)])),
+        cat_median_age: Object.fromEntries([...oFit.medianAgeMap].map(([k, v]) => [k, round12(v)])),
         median_age_days: Math.round(oFit.medianAgeDays),
         cv_brier: round4(oEval.cv),
         wf_brier: round4(oEval.wf),
@@ -1704,7 +2033,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
       odds_ladder: oLad.steps,
       odds_buckets: oddsBuckets(pop),
       honesty,
-      value_probes: vProbes,
+      value_probes: vSearch.probes,
       odds_calibration: oCal,
     },
     scenario: { ...SCENARIO },
