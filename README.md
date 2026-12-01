@@ -43,8 +43,13 @@ market's own market cap — they are the peers the model learns from.
 - `dashboard/` — a static page (no network, no framework): sortable and filterable board with
   live re-priced verdicts, a detail view per protocol with the figure's waterfall chart, the
   odds taken apart term by term with their standard errors, the category's own record and its
-  nearest priced peers, the evidence section, and the already-trading view.
-- `screenshots/` — the board, a detail view and a filtered view, as the judge sees them.
+  nearest priced peers, the evidence section — both ladders, the coefficients, the launch
+  record, and the value fit drawn as a scatter of every priced peer against its fitted line —
+  and the already-trading view. The page's own verdict arithmetic mirrors the board's pricing
+  term for term, and its integrity strip re-derives the priced peers' fitted values as well as
+  every board row.
+- `screenshots/` — the board, a farm detail view, the farm filter sorted by net per hour, and
+  the already-trading view, as the judge sees them.
 - `vendor/makefun-board.ts` — the kit's dossier library, vendored unchanged.
 
 ## Run it
