@@ -135,6 +135,85 @@ export function logitSE(X: number[][], beta: number[]): number[] {
   return inv.map((row, i) => Math.sqrt(Math.max(0, row[i]!)));
 }
 
+/** The complementary log-log mean at z: 1 − exp(−exp(z)), argument clamped like sigmoid's. */
+export function cloglogMu(z: number): number {
+  return 1 - Math.exp(-Math.exp(clamp(z, -30, 30)));
+}
+
+/** dμ/dz of the clog-log mean: (1 − μ) · exp(z) on the clamped argument. */
+function cloglogDmu(z: number, mu: number): number {
+  return (1 - mu) * Math.exp(clamp(z, -30, 30));
+}
+
+/** Weighted least squares by the normal equations, with the same hair of ridge ols carries. */
+function wlsSolve(X: number[][], y: number[], w: number[]): number[] {
+  const k = X[0]!.length;
+  const A = Array.from({ length: k }, () => Array<number>(k).fill(0));
+  const b = Array<number>(k).fill(0);
+  for (let i = 0; i < X.length; i++) {
+    const xi = X[i]!;
+    for (let a = 0; a < k; a++) {
+      b[a] = b[a]! + w[i]! * xi[a]! * y[i]!;
+      for (let c = 0; c < k; c++) A[a]![c] = A[a]![c]! + w[i]! * xi[a]! * xi[c]!;
+    }
+  }
+  for (let a = 0; a < k; a++) A[a]![a] = A[a]![a]! + 1e-6;
+  return solve(A, b);
+}
+
+/**
+ * Complementary log-log regression by Fisher scoring: each pass is a weighted least squares
+ * on the working response z + (y − μ)/μ′, with weights μ′² / (μ(1 − μ)) — the link's expected
+ * information. Same fixed iteration cap and convergence rule as logitFit. The clog-log link
+ * is the discrete-hazard form: μ = 1 − exp(−exp(z)) reads z as a log cumulative hazard, so a
+ * coefficient on ln exposure is a hazard shape, not a log-odds slope.
+ */
+export function cloglogFit(X: number[][], y: number[]): number[] {
+  const k = X[0]!.length;
+  let beta = Array<number>(k).fill(0);
+  for (let it = 0; it < 50; it++) {
+    const w: number[] = [];
+    const resp: number[] = [];
+    for (let i = 0; i < X.length; i++) {
+      const z = dot(beta, X[i]!);
+      const mu = Math.min(1 - 1e-10, Math.max(1e-10, cloglogMu(z)));
+      const d = Math.max(1e-12, cloglogDmu(z, mu));
+      w.push((d * d) / (mu * (1 - mu)));
+      resp.push(z + (y[i]! - mu) / d);
+    }
+    const next = wlsSolve(X, resp, w);
+    let mx = 0;
+    for (let a = 0; a < k; a++) mx = Math.max(mx, Math.abs(next[a]! - beta[a]!));
+    beta = next;
+    if (mx < 1e-10) break;
+  }
+  return beta;
+}
+
+/**
+ * Standard errors of a clog-log fit's coefficients: square roots of the diagonal of the
+ * inverse expected-information matrix X'WX at the fitted beta, W the Fisher-scoring weights
+ * μ′² / (μ(1 − μ)), carrying the same 1e-6 ridge the fit itself carries — the errors belong
+ * to the fit that was actually run, as with logitSE.
+ */
+export function cloglogSE(X: number[][], beta: number[]): number[] {
+  const k = beta.length;
+  const H = Array.from({ length: k }, () => Array<number>(k).fill(0));
+  for (let i = 0; i < X.length; i++) {
+    const xi = X[i]!;
+    const z = dot(beta, xi);
+    const mu = Math.min(1 - 1e-10, Math.max(1e-10, cloglogMu(z)));
+    const d = Math.max(1e-12, cloglogDmu(z, mu));
+    const w = (d * d) / (mu * (1 - mu));
+    for (let a = 0; a < k; a++) {
+      for (let c = 0; c < k; c++) H[a]![c] = H[a]![c]! + xi[a]! * xi[c]! * w;
+    }
+  }
+  for (let a = 0; a < k; a++) H[a]![a] = H[a]![a]! + 1e-6;
+  const inv = invert(H);
+  return inv.map((row, i) => Math.sqrt(Math.max(0, row[i]!)));
+}
+
 /** The dot product of a coefficient vector and a feature vector. */
 export function dot(beta: number[], x: number[]): number {
   return x.reduce((s, v, i) => s + v * beta[i]!, 0);

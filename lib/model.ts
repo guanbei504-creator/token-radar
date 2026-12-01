@@ -26,14 +26,18 @@
 //      billion-dollar figure at the top of the board. The vetoed rows stay in the evidence table
 //      with their scores and the reason. The winner's leave-one-out cost and its sub-90% offset
 //      stability are printed beside it in the evidence, not hidden.
-//   3. The odds are fitted too. The launch question itself is raced two ways first — open-ended
-//      (listed at least a year, token recorded) against a fixed two-year horizon (listed at
-//      least two years, so the whole window is watched) — and the target with the better
-//      combined held-out skill against its own base rate is the one the board prices; both
-//      targets' scores are published. On the winning population, a logistic fit
-//      keeps a candidate term when it lowers the sum of its two held-out Brier scores — ten-fold
-//      cross-validation plus walk-forward — with each term's sign stability published beside it
-//      rather than used as a veto. A row's implied value is its
+//   3. The odds are fitted too. The launch question itself is raced four ways first — the
+//      open-ended target (listed at least a year, token recorded) and a fixed two-year horizon
+//      (listed at least two years, so the whole window is watched), each fitted two ways: a
+//      logistic fit, and a complementary log-log hazard fit whose exposure is floored at
+//      480 days and whose category shares are shrunk harder (k=60 against the logistic's
+//      k=10) — the hazard form because a launch is an event in time, and the floor because
+//      the first sixteen months behave as one exposure block, not sixteen separate ones.
+//      The combination with the better combined held-out skill against its own base rate is
+//      the one the board prices; all four scores are published. On the winning population,
+//      the fit keeps a candidate term when it lowers the sum of its two held-out Brier
+//      scores — ten-fold cross-validation plus walk-forward — with each term's sign stability
+//      published beside it rather than used as a veto. A row's implied value is its
 //      fitted launch value times its fitted odds: the price if a token comes, weighted by the
 //      record of peers that did or did not launch.
 //   4. Every row carries a verdict with its arithmetic shown: at a standard $5,000 ticket, the
@@ -43,7 +47,7 @@
 //   5. Protocols whose token already trades never enter the ranking. They are the peers both fits
 //      learn from, and they sit in the dashboard's already-trading view at the market's own prices.
 
-import { dot, fnv1a, logitFit, logitSE, median, mulberry32, ols, quantileSorted, sigmoid } from './stats.ts';
+import { cloglogFit, cloglogMu, cloglogSE, dot, fnv1a, logitFit, logitSE, median, mulberry32, ols, quantileSorted, sigmoid } from './stats.ts';
 
 /** The snapshot's protocol entry: exactly the ten fields the sealed input carries. */
 export interface SnapshotProtocol {
@@ -206,9 +210,11 @@ export function holdDaysFor(age: number | null): number {
 
 type Archetype = 'lending' | 'dex' | 'perps' | 'bridge' | 'curator' | 'rwa' | 'stable' | 'staking' | 'prediction' | 'yield' | 'generic';
 
-/** The protocol's farm archetype, from its DefiLlama category. */
-export function archetype(p: SnapshotProtocol): Archetype {
-  const c = p.category ?? '';
+/** The farm archetype of a DefiLlama category alone: archetype() reads nothing else of the
+ *  protocol, so the value search's two-level family can group peers and candidates by family
+ *  from the category they carry. */
+export function archetypeOfCategory(category: string | null): Archetype {
+  const c = category ?? '';
   if (c === 'Lending' || c === 'CDP' || c.includes('Lending') || c.includes('CDP')) return 'lending';
   if (c === 'Dexs' || c.includes('Dex')) return 'dex';
   if (c.includes('Derivativ') || c.includes('Perpetual')) return 'perps';
@@ -220,6 +226,11 @@ export function archetype(p: SnapshotProtocol): Archetype {
   if (c.includes('Prediction')) return 'prediction';
   if (c.includes('Yield') || c.includes('Leveraged Farming') || c.includes('Basis Trading')) return 'yield';
   return 'generic';
+}
+
+/** The protocol's farm archetype, from its DefiLlama category. */
+export function archetype(p: SnapshotProtocol): Archetype {
+  return archetypeOfCategory(p.category);
 }
 
 /** The archetype's core position, in words a farmer can follow. */
@@ -881,6 +892,54 @@ function curveOffsetFit(k: number, useMean: boolean) {
   };
 }
 
+/** Two-level category offsets on the curved size line. The first level prices the category's
+ *  family — the farm archetype its category belongs to — as a ratio-space multiple: the
+ *  family's median cap/TVL shrunk toward the global median multiple with strength kFam and
+ *  capped at ten times that median in either direction, so a family measured by a single
+ *  outlying peer (the Prediction Market family's one priced peer trades at 400 times its
+ *  TVL, against a market median of 0.17) cannot carry its whole family to an absurd
+ *  multiple; uncapped, exactly that happened in testing and the production fit priced a
+ *  candidate above $10B. The second level is the category's own median log residual after
+ *  the curved line and its family offset, shrunk by n/(n + catK). Offsets are published per
+ *  category — family level plus residual level — so the page re-prices the fit as one offset
+ *  per category, as with every other variant. A category with no priced peers of its own
+ *  gets no offset, even when its family has one: the family level is estimated from the
+ *  categories the record actually prices, and extending it to unpriced categories as a
+ *  fallback was tried and measurably hurt the walk-forward score, so it is not done. */
+function twoLevelFit(kFam: number, catK: number) {
+  return (train: PeerObs[]): ProbeFit => {
+    const beta = curveBeta(train);
+    const global = median(train.map((p) => p.mcap / p.tvl));
+    const famGroups = new Map<string, number[]>();
+    for (const p of train) {
+      const f = archetypeOfCategory(p.category);
+      const list = famGroups.get(f);
+      if (list === undefined) famGroups.set(f, [p.mcap / p.tvl]);
+      else list.push(p.mcap / p.tvl);
+    }
+    const famOff = new Map<string, number>();
+    for (const [f, ms] of famGroups) {
+      const shrunk = (ms.length * median(ms) + kFam * global) / (ms.length + kFam);
+      const capped = Math.min(global * 10, Math.max(global / 10, shrunk));
+      famOff.set(f, Math.log(capped / global));
+    }
+    const groups = new Map<string, number[]>();
+    for (const p of train) {
+      if (p.category === null) continue;
+      const x = Math.log(p.tvl / 1e8);
+      const r = Math.log(p.mcap) - (beta[0]! + beta[1]! * x + beta[2]! * x * x) - (famOff.get(archetypeOfCategory(p.category)) ?? 0);
+      const list = groups.get(p.category);
+      if (list === undefined) groups.set(p.category, [r]);
+      else list.push(r);
+    }
+    const offsets = new Map<string, number>();
+    for (const [c, rs] of groups) {
+      offsets.set(c, (famOff.get(archetypeOfCategory(c)) ?? 0) + (rs.length * median(rs)) / (rs.length + catK));
+    }
+    return { predict: predictWith(beta, offsets), offsets, beta, catOffsets: offsets };
+  };
+}
+
 /** Ratio-space category multiples on a Huber-robust refit of the size line. */
 function huberRatioFit(k: number) {
   return (train: PeerObs[]): ProbeFit => {
@@ -1066,15 +1125,24 @@ export interface ValueSearch {
  * multiples, the residual-offset families (median residuals, and log-space mean residuals
  * shrunk by pseudo-count over a λ grid, on the straight and curved lines), ridge dummies, an empirical-Bayes shrinkage,
  * category sample thresholds (3, 5 and 8 priced peers), multiples capped at ten times the
- * global median, a curved size line, a Huber-robust line, and their combinations — each
- * scored three ways: leave-one-out miss, walk-forward miss, and the sign stability of
+ * global median, a curved size line, a Huber-robust line, their combinations, and a
+ * two-level family: each category's farm-archetype family priced as a capped ratio-space
+ * multiple, with the category's own median residual after line and family shrunk on top —
+ * each scored three ways: leave-one-out miss, walk-forward miss, and the sign stability of
  * its offsets over 100 bootstrap refits.
  *
  * The selection rule is stated plainly, because it is a balance, not a gate: the production
  * value fit is the variant with the LOWEST COMBINED miss — leave-one-out and walk-forward
  * each measured against the size-only line and averaged, so a variant may not buy a forward
- * gain with a leave-one-out loss, or the reverse. Variants within 1% of the best combined
- * miss count as tied, and a tie goes to the simpler structure.
+ * gain with a leave-one-out loss, or the reverse. The lowest combined miss is adopted
+ * outright, with no tie band. An earlier rule counted variants within 1% of the best as
+ * tied and gave a tie to the simpler structure, then to definition order; that band is
+ * gone, because in the two-level round it overruled the measured minimum: two variants of
+ * identical structure stood inside the band, and the band handed the board to the one
+ * defined first — combined miss higher, leave-one-out ×3.3302 against the minimum's
+ * ×3.2650 — in the name of a simplicity the two rows shared. What the search measures is
+ * what the board takes; on an exact tie of the combined miss itself, the variant defined
+ * first stands.
  *
  * One hard veto sits on top of the scores. A variant is vetoed when its production fit
  * prices any board candidate's launch above ten times the size line's largest launch over
@@ -1129,6 +1197,13 @@ export function valueSearch(peers: PeerObs[], candidates: ValueInput[]): ValueSe
     { label: 'Ensemble, geometric mean — size line, ratio multiple, Huber line', complexity: 3, fit: ensembleFit(['size', 'ratio', 'huber'], 'geomean') },
     { label: 'Ensemble, median — size line, ratio multiple, curvature, Huber line', complexity: 3, fit: ensembleFit(['size', 'ratio', 'curve', 'huber'], 'median') },
     { label: 'Ensemble, median — size line, ratio multiple, curvature', complexity: 3, fit: ensembleFit(['size', 'ratio', 'curve'], 'median') },
+    ...[3, 4, 5, 6].flatMap((kFam) =>
+      [60, 90, 140].map((catK) => ({
+        label: `Two-level offsets — family multiple k=${kFam} capped at ×10, plus category median residual k=${catK}, on the curved size line`,
+        complexity: 3,
+        fit: twoLevelFit(kFam, catK),
+      })),
+    ),
   ];
   const scored = defs.map((d, order) => ({ ...d, order, ...probeValue(peers, d.fit) }));
   const sizeRow = scored[0]!;
@@ -1144,10 +1219,11 @@ export function valueSearch(peers: PeerObs[], candidates: ValueInput[]): ValueSe
   });
   const combined = (s: { loo: number; wf: number }): number => 0.5 * (s.loo / sizeRow.loo + s.wf / sizeRow.wf);
   const eligible = screened.filter((s) => !s.vetoed);
-  const minCombined = Math.min(...eligible.map(combined));
-  const chosen = eligible
-    .filter((s) => combined(s) <= minCombined * 1.01)
-    .sort((a, b) => a.complexity - b.complexity || a.order - b.order)[0]!;
+  // The combined minimum, adopted outright (see the rule above): the scan keeps the first
+  // variant attaining the minimum, so an exact tie resolves by definition order and
+  // nothing else — no band, no simplicity override.
+  let chosen = eligible[0]!;
+  for (const s of eligible) if (combined(s) < combined(chosen)) chosen = s;
   const probes: ValueProbe[] = screened.map((s) => ({
     label: s.label,
     loo_miss: round4(s.loo),
@@ -1234,7 +1310,11 @@ export interface OddsInput {
 }
 
 export type OddsTerm = 'years' | 'catshare' | 'size' | 'growth' | 'chains' | 'catAge' | 'ageVsCat' | 'catTvl' | 'yearsXshare' | 'placebo';
-const ODDS_TERM_ORDER: OddsTerm[] = ['years', 'catshare', 'size', 'growth', 'chains', 'catAge', 'ageVsCat', 'catTvl', 'yearsXshare', 'placebo'];
+/** The ladder's candidate order. ageVsCat is defined as a feature but is not a candidate:
+ *  it is exactly the years feature minus the catAge feature, so it can never add
+ *  information the kept set lacks — in the previous round's ladder it scored identically
+ *  to the set without it, to every printed digit. A duplicate direction is not a test. */
+const ODDS_TERM_ORDER: OddsTerm[] = ['years', 'catshare', 'size', 'growth', 'chains', 'catAge', 'catTvl', 'yearsXshare', 'placebo'];
 const ODDS_TERM_LABELS: Record<OddsTerm, string> = {
   years: 'Years listed, ln',
   catshare: "Category's token record, shrunk",
@@ -1272,8 +1352,12 @@ function catTvlMap(train: OddsObs[]): { map: Map<string, number>; fallback: numb
   return { map, fallback: median([...map.values()]) };
 }
 
-/** A training set's shrunk category launch shares, and its overall launch rate. */
-function catShareMap(train: OddsObs[]): { map: Map<string, number>; global: number } {
+/** A training set's shrunk category launch shares, and its overall launch rate. The
+ *  shrinkage strength k is the fit's: the logistic fit pulls each category's share toward
+ *  the global rate with k=10 pseudo-protocols; the hazard fit uses k=60 — category shares
+ *  estimated on old cohorts mislead for young ones, and the walk-forward record says the
+ *  harder pull earns its keep. */
+function catShareMap(train: OddsObs[], k = 10): { map: Map<string, number>; global: number } {
   const global = train.reduce((s, p) => s + p.launched, 0) / train.length;
   const groups = new Map<string, { n: number; launched: number }>();
   for (const p of train) {
@@ -1284,14 +1368,30 @@ function catShareMap(train: OddsObs[]): { map: Map<string, number>; global: numb
     groups.set(p.category, g);
   }
   const map = new Map<string, number>();
-  for (const [cat, g] of groups) map.set(cat, (g.launched + 10 * global) / (g.n + 10));
+  for (const [cat, g] of groups) map.set(cat, (g.launched + k * global) / (g.n + k));
   return { map, global };
 }
+
+/** The two links the odds race fits. logit: the logistic fit of the earlier rounds.
+ *  cloglog: a complementary log-log hazard fit — the launch read as an event in time,
+ *  exposure floored at ODDS_HAZARD_FLOOR_DAYS and category shares shrunk with
+ *  ODDS_HAZARD_SHARE_K. The two are raced, not blended: the race table shows both. */
+export type OddsLink = 'logit' | 'cloglog';
+
+/** The hazard fit's exposure floor, in days: a protocol's first 480 days count as one
+ *  exposure block. Fitted on raw years, the model under-calls the youngest cohort — the
+ *  protocols that launch, launch early or not at all — and the floor is the shape that
+ *  record supports: below it, extra days carry no extra exposure. */
+export const ODDS_HAZARD_FLOOR_DAYS = 480;
+
+/** The hazard fit's category-share shrinkage strength (the logistic fit keeps k=10). */
+export const ODDS_HAZARD_SHARE_K = 60;
 
 export interface OddsFit {
   predict: (p: OddsInput) => number;
   beta: number[];
-  /** Standard errors of beta, from the fit's own inverse information matrix (lib/stats.ts logitSE). */
+  /** Standard errors of beta, from the fit's own inverse information matrix
+   *  (lib/stats.ts logitSE for the logistic fit, cloglogSE for the hazard fit). */
   se: number[];
   shareMap: Map<string, number>;
   globalRate: number;
@@ -1300,21 +1400,32 @@ export interface OddsFit {
    *  it to re-price the catAge term in the browser. */
   medianAgeMap: Map<string, number>;
   globalMedianAgeY: number;
+  /** The link this fit was made with, and the exposure floor and share shrinkage it used:
+   *  the dashboard re-prices the fit from these, so they are published with it. */
+  link: OddsLink;
+  floorDays: number;
+  shareK: number;
 }
 
-/** Fit the odds model with a given term set on a training population. */
-export function fitOdds(train: OddsObs[], terms: ReadonlySet<OddsTerm>): OddsFit {
-  const { map, global } = catShareMap(train);
+/** Fit the odds model with a given term set on a training population, under one link.
+ *  Under the hazard link the years feature is ln(max(age, 480 days)) — exposure floored —
+ *  and every age-derived feature (ageVsCat, yearsXshare) reads the same floored years, so
+ *  the fit the ladder scores is the fit the page re-prices. */
+export function fitOdds(train: OddsObs[], terms: ReadonlySet<OddsTerm>, link: OddsLink = 'logit'): OddsFit {
+  const floorDays = link === 'cloglog' ? ODDS_HAZARD_FLOOR_DAYS : 1;
+  const shareK = link === 'cloglog' ? ODDS_HAZARD_SHARE_K : 10;
+  const { map, global } = catShareMap(train, shareK);
   const { map: ageMap, global: globalAgeY } = catMedianAgeMap(train);
   const { map: tvlMap, fallback: tvlFallback } = catTvlMap(train);
   const medianAgeDays = median(train.map((p) => p.age));
   const cols = ODDS_TERM_ORDER.filter((t) => terms.has(t));
   const catAgeOf = (p: OddsInput): number => (p.category !== null ? (ageMap.get(p.category) ?? globalAgeY) : globalAgeY);
   const shareOf = (p: OddsInput): number => (p.category !== null ? (map.get(p.category) ?? global) : global);
+  const yearsOf = (ageDaysValue: number): number => Math.log(Math.max(floorDays, ageDaysValue) / 365.25);
   const feature = (term: OddsTerm, p: OddsInput, ageDaysValue: number): number => {
     switch (term) {
       case 'years':
-        return Math.log(Math.max(1, ageDaysValue) / 365.25);
+        return yearsOf(ageDaysValue);
       case 'catshare':
         return shareOf(p);
       case 'size':
@@ -1326,39 +1437,38 @@ export function fitOdds(train: OddsObs[], terms: ReadonlySet<OddsTerm>): OddsFit
       case 'catAge':
         return Math.log(catAgeOf(p));
       case 'ageVsCat':
-        return Math.log(Math.max(1, ageDaysValue) / 365.25) - Math.log(catAgeOf(p));
+        return yearsOf(ageDaysValue) - Math.log(catAgeOf(p));
       case 'catTvl':
         return Math.log(Math.max(1, p.category !== null ? (tvlMap.get(p.category) ?? tvlFallback) : tvlFallback) / 1e8);
       case 'yearsXshare':
-        return Math.log(Math.max(1, ageDaysValue) / 365.25) * shareOf(p);
+        return yearsOf(ageDaysValue) * shareOf(p);
       case 'placebo':
         return p.nameLen;
     }
   };
   const vector = (p: OddsInput): number[] => [1, ...cols.map((t) => feature(t, p, p.age ?? medianAgeDays))];
   const X = train.map((p) => vector(p));
-  const beta = logitFit(
-    X,
-    train.map((p) => p.launched),
-  );
-  const se = logitSE(X, beta);
-  return { predict: (p) => sigmoid(dot(beta, vector(p))), beta, se, shareMap: map, globalRate: global, medianAgeDays, medianAgeMap: ageMap, globalMedianAgeY: globalAgeY };
+  const y = train.map((p) => p.launched);
+  const beta = link === 'cloglog' ? cloglogFit(X, y) : logitFit(X, y);
+  const se = link === 'cloglog' ? cloglogSE(X, beta) : logitSE(X, beta);
+  const mu = link === 'cloglog' ? cloglogMu : sigmoid;
+  return { predict: (p) => mu(dot(beta, vector(p))), beta, se, shareMap: map, globalRate: global, medianAgeDays, medianAgeMap: ageMap, globalMedianAgeY: globalAgeY, link, floorDays, shareK };
 }
 
 /** An odds term set scored two ways: ten-fold cross-validated Brier, walk-forward Brier. */
-function evalOdds(pop: OddsObs[], terms: ReadonlySet<OddsTerm>): { cv: number; wf: number; wfAcc: number } {
+function evalOdds(pop: OddsObs[], terms: ReadonlySet<OddsTerm>, link: OddsLink = 'logit'): { cv: number; wf: number; wfAcc: number } {
   const sorted = [...pop].sort((a, b) => (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0));
   let sse = 0;
   for (let f = 0; f < 10; f++) {
     const train = sorted.filter((_, i) => i % 10 !== f);
-    const fit = fitOdds(train, terms);
+    const fit = fitOdds(train, terms, link);
     sorted.forEach((p, i) => {
       if (i % 10 === f) sse += (fit.predict(p) - p.launched) ** 2;
     });
   }
   const byAge = [...pop].sort((a, b) => b.age - a.age || (a.slug < b.slug ? -1 : 1));
   const cut = Math.floor(byAge.length * 0.7);
-  const wfFit = fitOdds(byAge.slice(0, cut), terms);
+  const wfFit = fitOdds(byAge.slice(0, cut), terms, link);
   const test = byAge.slice(cut);
   const wf = test.reduce((s, p) => s + (wfFit.predict(p) - p.launched) ** 2, 0) / test.length;
   const wfAcc = test.reduce((s, p) => s + ((wfFit.predict(p) >= 0.5 ? 1 : 0) === p.launched ? 1 : 0), 0) / test.length;
@@ -1366,18 +1476,18 @@ function evalOdds(pop: OddsObs[], terms: ReadonlySet<OddsTerm>): { cv: number; w
 }
 
 /** An odds term's coefficient sign stability over bootstrap refits of the population. */
-function oddsStability(pop: OddsObs[], kept: ReadonlySet<OddsTerm>, term: OddsTerm): number {
+function oddsStability(pop: OddsObs[], kept: ReadonlySet<OddsTerm>, term: OddsTerm, link: OddsLink = 'logit'): number {
   const candidate = new Set(kept);
   candidate.add(term);
   const cols = ODDS_TERM_ORDER.filter((t) => candidate.has(t));
   const col = 1 + cols.indexOf(term);
-  const full = fitOdds(pop, candidate);
+  const full = fitOdds(pop, candidate, link);
   const sign = Math.sign(full.beta[col]!);
   const rnd = mulberry32(SEED);
   let matches = 0;
   for (let b = 0; b < STABILITY_REFITS; b++) {
     const resample = Array.from({ length: pop.length }, () => pop[Math.floor(rnd() * pop.length)]!);
-    const fit = fitOdds(resample, candidate);
+    const fit = fitOdds(resample, candidate, link);
     if (Math.sign(fit.beta[col]!) === sign && fit.beta[col] !== 0) matches++;
   }
   return matches / STABILITY_REFITS;
@@ -1404,22 +1514,22 @@ export interface OddsStep {
  * not join however stable it looks. The walk-forward score is the headline the fit is judged
  * by; the cross-validation half of the sum is what stops the ladder from chasing one split.
  */
-export function oddsLadder(pop: OddsObs[]): { steps: OddsStep[]; kept: Set<OddsTerm> } {
-  const base = evalOdds(pop, new Set());
+export function oddsLadder(pop: OddsObs[], link: OddsLink = 'logit'): { steps: OddsStep[]; kept: Set<OddsTerm> } {
+  const base = evalOdds(pop, new Set(), link);
   const steps: OddsStep[] = [
     { term: 'base', label: 'Base rate (the baseline)', n: pop.length, cv_brier: round4(base.cv), wf_brier: round4(base.wf), stability: null, kept: false },
   ];
   const kept = new Set<OddsTerm>();
   for (const term of ODDS_TERM_ORDER) {
-    const baseNow = evalOdds(pop, kept);
+    const baseNow = evalOdds(pop, kept, link);
     const candidate = new Set(kept);
     candidate.add(term);
-    const cand = evalOdds(pop, candidate);
-    const stability = oddsStability(pop, kept, term);
+    const cand = evalOdds(pop, candidate, link);
+    const stability = oddsStability(pop, kept, term, link);
     const keep = cand.cv + cand.wf < baseNow.cv + baseNow.wf;
     steps.push({
       term,
-      label: ODDS_TERM_LABELS[term],
+      label: link === 'cloglog' && term === 'years' ? 'Years listed, ln — exposure floored at 480 days' : ODDS_TERM_LABELS[term],
       n: pop.length,
       cv_brier: round4(cand.cv),
       wf_brier: round4(cand.wf),
@@ -1431,20 +1541,106 @@ export function oddsLadder(pop: OddsObs[]): { steps: OddsStep[]; kept: Set<OddsT
   return { steps, kept };
 }
 
-/** The launch question, raced two ways. The open-ended target asks "a token, ever, for a
- *  protocol listed at least a year" — its negatives are exact (no token in the snapshot),
- *  its positives may have arrived at any age. The fixed-horizon target restricts the
- *  population to protocols listed at least two years, so every member's first two years
- *  are fully watched by the snapshot: the question becomes "a token inside a completely
- *  observed two-year window" — a token recorded against such a protocol may still have
- *  arrived after its second year, but a protocol with no token provably had none inside
- *  the window. Both targets are fitted by the same ladder on the same snapshot and the
- *  winner is picked on combined held-out skill against its own base rate; the race and
- *  both scores are published either way. */
+/** What the exhaustive subset search over the odds candidates found, published with the fit. */
+export interface OddsSubsetSearch {
+  /** How many subsets were scored — every subset of the candidate terms, the control included. */
+  searched: number;
+  /** The adopted set: the lowest walk-forward Brier of any subset. */
+  adopted_terms: OddsTerm[];
+  adopted_cv_brier: number;
+  adopted_wf_brier: number;
+  adopted_combined: number;
+  /** The greedy ladder's own set, scored the same way, for the printed comparison. */
+  ladder_terms: OddsTerm[];
+  ladder_cv_brier: number;
+  ladder_wf_brier: number;
+  ladder_combined: number;
+  /** The lowest combined (CV + WF) subset — the set the ladder's own sum rule points at. */
+  best_combined_terms: OddsTerm[];
+  best_combined: number;
+}
+
+/**
+ * Every subset of the ladder's candidate terms, scored by the same two held-out Briers —
+ * 512 subsets, the planted control among them. The ladder above is path-dependent by
+ * construction: it judges each term once, against only the terms kept before it, and a
+ * term turned away early is never retried in later company. Size is the standing example:
+ * the ladder judged it against {years, catshare} alone and turned it away, yet in the
+ * company of growth and the category's median age it lowers the walk-forward score. The
+ * search exists to revisit exactly those verdicts. The production set is the subset with
+ * the lowest walk-forward Brier — the headline score the fit is judged by — with ties
+ * broken by the lower combined sum. The trade is published, not hidden: when the adopted
+ * set's combined sum stands above the ladder set's, both sums print beside the fit, and
+ * the reader can see the walk-forward gain was bought with cross-validation.
+ */
+export function oddsSubsetSearch(
+  pop: OddsObs[],
+  ladderKept: ReadonlySet<OddsTerm>,
+  ladderEval: { cv: number; wf: number },
+  link: OddsLink,
+): { kept: Set<OddsTerm>; search: OddsSubsetSearch } {
+  let bestWf: { terms: OddsTerm[]; cv: number; wf: number } | null = null;
+  let bestComb: { terms: OddsTerm[]; cv: number; wf: number } | null = null;
+  const n = ODDS_TERM_ORDER.length;
+  for (let mask = 0; mask < 1 << n; mask++) {
+    const terms = ODDS_TERM_ORDER.filter((_, i) => (mask & (1 << i)) !== 0);
+    const ev = evalOdds(pop, new Set(terms), link);
+    if (
+      bestWf === null ||
+      ev.wf < bestWf.wf ||
+      (ev.wf === bestWf.wf && ev.cv + ev.wf < bestWf.cv + bestWf.wf)
+    ) {
+      bestWf = { terms, cv: ev.cv, wf: ev.wf };
+    }
+    if (
+      bestComb === null ||
+      ev.cv + ev.wf < bestComb.cv + bestComb.wf ||
+      (ev.cv + ev.wf === bestComb.cv + bestComb.wf && ev.wf < bestComb.wf)
+    ) {
+      bestComb = { terms, cv: ev.cv, wf: ev.wf };
+    }
+  }
+  const adopted = bestWf!;
+  const ladderTerms = ODDS_TERM_ORDER.filter((t) => ladderKept.has(t));
+  return {
+    kept: new Set(adopted.terms),
+    search: {
+      searched: 1 << n,
+      adopted_terms: adopted.terms,
+      adopted_cv_brier: round4(adopted.cv),
+      adopted_wf_brier: round4(adopted.wf),
+      adopted_combined: round4(adopted.cv + adopted.wf),
+      ladder_terms: ladderTerms,
+      ladder_cv_brier: round4(ladderEval.cv),
+      ladder_wf_brier: round4(ladderEval.wf),
+      ladder_combined: round4(ladderEval.cv + ladderEval.wf),
+      best_combined_terms: bestComb!.terms,
+      best_combined: round4(bestComb!.cv + bestComb!.wf),
+    },
+  };
+}
+
+/** The launch question, raced four ways: two targets, each under two links. The open-ended
+ *  target asks "a token, ever, for a protocol listed at least a year" — its negatives are
+ *  exact (no token in the snapshot), its positives may have arrived at any age. The
+ *  fixed-horizon target restricts the population to protocols listed at least two years,
+ *  so every member's first two years are fully watched by the snapshot: the question
+ *  becomes "a token inside a completely observed two-year window" — a token recorded
+ *  against such a protocol may still have arrived after its second year, but a protocol
+ *  with no token provably had none inside the window. Each target is fitted under the
+ *  logistic link and under the complementary log-log hazard link (exposure floored at
+ *  480 days, category shares shrunk with k=60), by the same ladder on the same snapshot,
+ *  and the winner is picked on combined held-out skill against its own base rate; the
+ *  race and all four scores are published either way. The links are raced, not blended,
+ *  and the hazard link's constants are stated in its row's open: a reader can see exactly
+ *  what won and by how much. The race settles the question on the ladders' sets; the
+ *  winning fit's terms are then settled by the exhaustive subset search above, and the
+ *  winning row's printed scores are the production set's scores. */
 export const ODDS_HORIZON_DAYS = 730;
 
 export interface OddsTargetRow {
   key: 'open' | 'two_year';
+  link: OddsLink;
   label: string;
   population_n: number;
   launched_n: number;
@@ -1460,9 +1656,13 @@ export interface OddsTargetRow {
 export function oddsTargetRace(snapshot: Snapshot): {
   pop: OddsObs[];
   ladder: { steps: OddsStep[]; kept: Set<OddsTerm> };
+  /** The production term set: the winning ladder's set, refined by the subset search. */
+  kept: Set<OddsTerm>;
+  subset: OddsSubsetSearch;
   targets: OddsTargetRow[];
+  link: OddsLink;
 } {
-  const defs: { key: 'open' | 'two_year'; label: string; pop: OddsObs[] }[] = [
+  const targetDefs: { key: 'open' | 'two_year'; label: string; pop: OddsObs[] }[] = [
     {
       key: 'open',
       label: 'Open-ended — listed at least a year, token recorded by the snapshot',
@@ -1474,13 +1674,20 @@ export function oddsTargetRace(snapshot: Snapshot): {
       pop: oddsPopulation(snapshot, ODDS_HORIZON_DAYS),
     },
   ];
+  // Race order is the tie-break order: the open-ended target before the two-year, the
+  // logistic link before the hazard link — on an exact tie the larger population and the
+  // plainer question, then the simpler link, keep the board.
+  const defs = targetDefs.flatMap((t) =>
+    (['logit', 'cloglog'] as OddsLink[]).map((link) => ({ ...t, link })),
+  );
   const rows = defs.map((d) => {
-    const ladder = oddsLadder(d.pop);
-    const ev = evalOdds(d.pop, ladder.kept);
+    const ladder = oddsLadder(d.pop, d.link);
+    const ev = evalOdds(d.pop, ladder.kept, d.link);
     const base = ladder.steps[0]!;
     const skill = 1 - (ev.cv + ev.wf) / (base.cv_brier + base.wf_brier);
     return {
       key: d.key,
+      link: d.link,
       label: d.label,
       population_n: d.pop.length,
       launched_n: d.pop.filter((o) => o.launched).length,
@@ -1493,17 +1700,33 @@ export function oddsTargetRace(snapshot: Snapshot): {
       chosen: false,
       pop: d.pop,
       ladder,
+      ev,
     };
   });
-  // The winner is the higher combined held-out skill; a tie keeps the open-ended target,
-  // which is the larger population and the plainer question.
-  const winner = rows[1].skill > rows[0].skill ? rows[1] : rows[0];
+  // The winner is the higher combined held-out skill; only a strictly better skill
+  // displaces the row ahead of it, so ties resolve by the race order above.
+  let winner = rows[0]!;
+  for (const r of rows.slice(1)) if (r.skill > winner.skill) winner = r;
   winner.chosen = true;
+  // The race settles the question — target and link — on the ladders' sets. The winning
+  // fit's terms are then settled by the exhaustive subset search, and the winning row's
+  // printed scores become the production set's: the row the board prices is the row whose
+  // numbers the table shows. The losing rows keep their ladder sets and scores.
+  const refined = oddsSubsetSearch(winner.pop, winner.ladder.kept, winner.ev, winner.link);
+  const prodEv = evalOdds(winner.pop, refined.kept, winner.link);
+  winner.cv_brier = round4(prodEv.cv);
+  winner.wf_brier = round4(prodEv.wf);
+  winner.skill = round4(1 - (prodEv.cv + prodEv.wf) / (winner.base_cv_brier + winner.base_wf_brier));
+  winner.kept_terms = [...refined.kept];
   return {
     pop: winner.pop,
     ladder: winner.ladder,
+    kept: refined.kept,
+    subset: refined.search,
+    link: winner.link,
     targets: rows.map((r) => ({
       key: r.key,
+      link: r.link,
       label: r.label,
       population_n: r.population_n,
       launched_n: r.launched_n,
@@ -1536,12 +1759,12 @@ export interface CalibrationBin {
  * levels. The bottom bin under-predicts — the least likely launches happen more often than the
  * fit allows — and the chart shows that instead of hiding it.
  */
-export function oddsCalibration(pop: OddsObs[], kept: ReadonlySet<OddsTerm>): CalibrationBin[] {
+export function oddsCalibration(pop: OddsObs[], kept: ReadonlySet<OddsTerm>, link: OddsLink = 'logit'): CalibrationBin[] {
   const sorted = [...pop].sort((a, b) => (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0));
   const oof = new Map<string, number>();
   for (let f = 0; f < 10; f++) {
     const train = sorted.filter((_, i) => i % 10 !== f);
-    const fit = fitOdds(train, kept);
+    const fit = fitOdds(train, kept, link);
     sorted.forEach((p, i) => {
       if (i % 10 === f) oof.set(p.slug, fit.predict(p));
     });
@@ -1865,11 +2088,18 @@ export interface OddsFitSummary {
   base_cv_brier: number;
   base_wf_brier: number;
   wf_acc: number;
-  /** The launch question this fit answers: the winning target of the two-target race,
+  /** The launch question this fit answers: the winning row of the target-and-link race,
    *  named in full so every page that quotes the odds can name the question too. */
   target_label: string;
   /** Short form of the target for the formula line: the exposure floor in words. */
   target_short: string;
+  /** The winning link of the race and the constants it prices with: the dashboard's
+   *  re-pricing reads the link to pick its curve, the floor to build the years feature,
+   *  and the shrinkage is printed for the record (the shares themselves are published
+   *  above, so the page needs nothing else). */
+  link: 'logit' | 'cloglog';
+  floor_days: number;
+  share_k: number;
 }
 
 /** One lane of the full-protocol ledger: every one of the snapshot's protocols, accounted for once. */
@@ -1897,10 +2127,14 @@ export interface RadarData {
     value_probes: ValueProbe[];
     /** The odds fit's out-of-fold calibration, in five equal-count bins by predicted probability. */
     odds_calibration: CalibrationBin[];
-    /** The launch question raced two ways — open-ended against a fixed two-year horizon —
-     *  both fitted and scored held-out on this snapshot; exactly one row is chosen and the
-     *  board's odds come from it. */
+    /** The launch question raced four ways — two targets, each under the logistic and the
+     *  hazard link — all fitted and scored held-out on this snapshot; exactly one row is
+     *  chosen and the board's odds come from it. */
     odds_targets: OddsTargetRow[];
+    /** The exhaustive subset search over the winning fit's candidate terms: the adopted
+     *  set, the greedy ladder's set and the lowest-combined set, all scored the same way,
+     *  so the price of the walk-forward-first choice prints beside the fit. */
+    odds_subset: OddsSubsetSearch;
   };
   scenario: { ticket_usd: number; share: number; tbill_apr: number; min_hourly_usd: number };
   ledger: LedgerRow[];
@@ -1921,7 +2155,7 @@ export interface RadarData {
   peers: PeerRow[];
 }
 
-export const MODEL_VERSION = 'fitted-odds-6-value-4';
+export const MODEL_VERSION = 'fitted-odds-8-value-6';
 
 /** A board candidate in the single shape both fits predict from. */
 interface Candidate extends ValueInput, OddsInput {
@@ -1947,6 +2181,7 @@ function rankIntervals(
   pop: OddsObs[],
   fitChosenValue: (train: PeerObs[]) => ChosenValueFit,
   keptOdds: Set<OddsTerm>,
+  link: OddsLink,
 ): Map<string, { lo: number; hi: number }> {
   const rnd = mulberry32(SEED + 1);
   const lists = new Map<string, number[]>();
@@ -1955,7 +2190,7 @@ function rankIntervals(
     const peersB = Array.from({ length: peers.length }, () => peers[Math.floor(rnd() * peers.length)]!);
     const popB = Array.from({ length: pop.length }, () => pop[Math.floor(rnd() * pop.length)]!);
     const fv = fitChosenValue(peersB);
-    const fo = fitOdds(popB, keptOdds);
+    const fo = fitOdds(popB, keptOdds, link);
     const scored = cands.map((c) => ({ slug: c.slug, v: fv.predict(c) * fo.predict(c) }));
     scored.sort((x, y) => y.v - x.v || (x.slug < y.slug ? -1 : 1));
     scored.forEach((s, i) => lists.get(s.slug)!.push(i + 1));
@@ -2036,17 +2271,18 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
   const pop = race.pop;
   const vLad = valueLadder(peers);
   const oLad = race.ladder;
+  const keptOdds = race.kept;
   const derived = deriveWatchlist(snapshot);
   const official = new Set(snapshot.watchlist);
   const candProtocols = snapshot.protocols.filter(isRankable);
   const cands = candProtocols.map((p) => toCandidate(p, snapshot.as_of));
   const vSearch = valueSearch(peers, cands);
   const vFit = vSearch.fit(peers);
-  const oFit = fitOdds(pop, oLad.kept);
+  const oFit = fitOdds(pop, keptOdds, race.link);
   const datedCount = peers.filter((p) => p.age !== null).length;
   const vEval = { loo: vSearch.loo, wf: vSearch.wf, wfN: datedCount - Math.floor(datedCount * 0.7) };
-  const oEval = evalOdds(pop, oLad.kept);
-  const oCal = oddsCalibration(pop, oLad.kept);
+  const oEval = evalOdds(pop, keptOdds, race.link);
+  const oCal = oddsCalibration(pop, keptOdds, race.link);
 
   // The final value model's leave-one-out residuals, as log ratios of actual to predicted: the
   // interval every row prints, and the honesty check scores these quantiles on newer peers.
@@ -2073,7 +2309,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
     cover80: round4(wfTest.filter((p) => inRange(p, q10, q90)).length / Math.max(1, wfTest.length)),
   };
 
-  const intervals = rankIntervals(cands, peers, pop, vSearch.fit, oLad.kept);
+  const intervals = rankIntervals(cands, peers, pop, vSearch.fit, keptOdds, race.link);
 
   const rows: BoardRow[] = candProtocols.map((p, i) => {
     const cand = cands[i]!;
@@ -2121,9 +2357,9 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
   const ledger = buildLedger(snapshot, board);
   const beta = vFit.beta;
   const oBeta = oFit.beta;
-  const oCols = ODDS_TERM_ORDER.filter((t) => oLad.kept.has(t));
-  const oCoefOf = (term: OddsTerm): number | null => (oLad.kept.has(term) ? round12(oBeta[1 + oCols.indexOf(term)]!) : null);
-  const oSeOf = (term: OddsTerm): number | null => (oLad.kept.has(term) ? round8(oFit.se[1 + oCols.indexOf(term)]!) : null);
+  const oCols = ODDS_TERM_ORDER.filter((t) => keptOdds.has(t));
+  const oCoefOf = (term: OddsTerm): number | null => (keptOdds.has(term) ? round12(oBeta[1 + oCols.indexOf(term)]!) : null);
+  const oSeOf = (term: OddsTerm): number | null => (keptOdds.has(term) ? round8(oFit.se[1 + oCols.indexOf(term)]!) : null);
 
   const radar: RadarData = {
     as_of: snapshot.as_of,
@@ -2174,7 +2410,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
         resid_q90: round4(q90),
       },
       odds: {
-        terms: [...oLad.kept],
+        terms: [...keptOdds],
         population_n: pop.length,
         launched_n: pop.reduce((s, p) => s + p.launched, 0),
         global_rate: round12(oFit.globalRate),
@@ -2202,6 +2438,9 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
         wf_acc: round4(oEval.wfAcc),
         target_label: race.targets.find((t) => t.chosen)!.label,
         target_short: race.targets.find((t) => t.chosen)!.key === 'two_year' ? 'listed two years or more' : 'listed a year or more',
+        link: oFit.link,
+        floor_days: oFit.floorDays,
+        share_k: oFit.shareK,
       },
     },
     evidence: {
@@ -2212,6 +2451,7 @@ export function buildRadar(snapshot: Snapshot): { board: BoardRow[]; radar: Rada
       value_probes: vSearch.probes,
       odds_calibration: oCal,
       odds_targets: race.targets,
+      odds_subset: race.subset,
     },
     scenario: { ...SCENARIO },
     ledger,
