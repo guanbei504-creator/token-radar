@@ -24,29 +24,6 @@
 
     <div class="kpis" id="kpis"></div>
 
-    <section class="card">
-      <h2>Every protocol in the snapshot, accounted for</h2>
-      <div class="ledgerbar" id="ledgerbar"></div>
-      <p class="ledgerlegend" id="ledgerlegend"></p>
-    </section>
-
-    <section class="card" id="evidence">
-      <h2>The evidence: two ladders, and what they rejected</h2>
-      <p class="note" id="evidence-note"></p>
-      <h3>Value ladder — median miss of actual ÷ predicted market cap, lower is better</h3>
-      <div class="tablewrap"><table id="value-ladder"></table></div>
-      <h3>Odds ladder — Brier score of the launch call, lower is better</h3>
-      <div class="tablewrap"><table id="odds-ladder"></table></div>
-      <h3>Odds coefficients — with the fit's own standard errors</h3>
-      <div class="tablewrap"><table id="odds-coefs"></table></div>
-      <p class="note">A coefficient's standard error is the square root of the diagonal of the inverse
-      information matrix of the fitted logistic regression — computed inside the fit itself, not
-      estimated afterwards. A |z| above roughly 2 reads as an effect the record pins down; below it,
-      a direction at best. Terms the ladder rejected never reach this table; their scores are above.</p>
-      <h3>The launch record the odds fit learns from</h3>
-      <div class="tablewrap"><table id="odds-buckets"></table></div>
-    </section>
-
     <div class="controls">
       <input type="search" id="q" placeholder="Search name or slug" aria-label="Search">
       <select id="cat" aria-label="Category"></select>
@@ -98,6 +75,33 @@
       <table id="board"></table>
     </div>
     <p class="empty" id="empty" hidden>No protocol matches. Loosen a filter.</p>
+
+    <section class="card">
+      <h2>Every protocol in the snapshot, accounted for</h2>
+      <div class="ledgerbar" id="ledgerbar"></div>
+      <p class="ledgerlegend" id="ledgerlegend"></p>
+    </section>
+
+    <section class="card" id="evidence">
+      <h2>The evidence: two ladders, and what they rejected</h2>
+      <p class="note" id="evidence-note"></p>
+      <h3>Value ladder — median miss of actual ÷ predicted market cap, lower is better</h3>
+      <div class="tablewrap"><table id="value-ladder"></table></div>
+      <h3>Odds ladder — Brier score of the launch call, lower is better</h3>
+      <div class="tablewrap"><table id="odds-ladder"></table></div>
+      <h3>Odds coefficients — with the fit's own standard errors</h3>
+      <div class="tablewrap"><table id="odds-coefs"></table></div>
+      <p class="note">A coefficient's standard error is the square root of the diagonal of the inverse
+      information matrix of the fitted logistic regression — computed inside the fit itself, not
+      estimated afterwards. A |z| above roughly 2 reads as an effect the record pins down; below it,
+      a direction at best. Terms the ladder rejected never reach this table; their scores are above.</p>
+      <h3>The launch record the odds fit learns from</h3>
+      <div class="tablewrap"><table id="odds-buckets"></table></div>
+      <h3>The value fit, drawn — every priced peer against the line it was fitted on</h3>
+      <div id="fit-scatter"></div>
+      <p class="note" id="fit-scatter-note"></p>
+    </section>
+
 
     <section class="card" id="model-card"></section>
   </section>

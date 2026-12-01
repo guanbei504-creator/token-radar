@@ -62,8 +62,19 @@
     for (var i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
     return ('0000000' + h.toString(16)).slice(-8);
   }
-  var GAS = { Ethereum: 8, BSC: 1.5, Solana: 0.3, Arbitrum: 0.3, Base: 0.3, OP: 0.3, Polygon: 0.3, Avalanche: 0.8, Mantle: 0.3, Linea: 0.3, Scroll: 0.3, zkSync: 0.3, Blast: 0.3, Mode: 0.3, Manta: 0.3, Taiko: 0.3, Berachain: 0.3, Sonic: 0.3, Sui: 0.3, Aptos: 0.3, Tron: 1 };
-  function gasOf(r) { var g = GAS[r.chains.length ? r.chains[0] : '']; return g === undefined ? 1 : g; }
+  // A chain's rough transaction cost in dollars — the same table lib/model.ts prices the board
+  // with (gasUsd), chain names as the snapshot spells them; anything unlisted is a mid-cost chain.
+  function gasOf(r) {
+    var chain = r.chains.length ? r.chains[0] : '';
+    if (chain === 'Ethereum') return 6;
+    if (chain === 'Solana') return 0.05;
+    if (chain === 'Gnosis') return 0.1;
+    if (['Base', 'Arbitrum One', 'Optimism', 'Polygon', 'zkSync Era', 'Linea', 'Scroll', 'Mantle', 'Blast', 'Mode', 'Taiko', 'Sonic', 'Fantom'].indexOf(chain) >= 0) return 0.2;
+    if (chain === 'BSC' || chain === 'Binance') return 0.3;
+    if (chain === 'Avalanche') return 0.5;
+    return 1;
+  }
+  var round2 = function (x) { return Math.round(x * 100) / 100; };
   function planHours(r) { return r.econ.hours; }
 
   var state = { ticket: D.scenario.ticket_usd, share: D.scenario.share, tbill: D.scenario.tbill_apr, verdict: 'all', q: '', cat: 'all', tag: 'all', sort: 'rank' };
@@ -73,11 +84,11 @@
     var tb = tbill === undefined ? state.tbill : tbill;
     var slice = r.implied_value_usd * sh * (t / (r.tvl_usd + t));
     var weeks = Math.max(1, Math.ceil(r.hold_days / 7));
-    var fees = (4 + 0.5 * weeks) * gasOf(r) + 1;
-    var tbc = t * tb * (r.hold_days / 365);
-    var net = slice - fees - tbc;
+    var fees = round2((4 + 0.5 * weeks) * gasOf(r) + 1);
+    var tbc = round2(t * tb * (r.hold_days / 365));
+    var net = round2(slice - fees - tbc);
     var hours = planHours(r);
-    var nph = hours > 0 ? net / hours : 0;
+    var nph = hours > 0 ? round2(net / hours) : 0;
     return { slice: slice, fees: fees, tbill: tbc, net: net, hours: hours, nph: nph, verdict: net < 0 ? 'skip' : nph >= D.scenario.min_hourly_usd ? 'farm' : 'thin' };
   }
   function netAt(r, t) { return econ(r, t).net; }
@@ -86,8 +97,8 @@
     var lo = Math.log(100), hi = Math.log(1e8), gr = (Math.sqrt(5) - 1) / 2;
     var c = hi - gr * (hi - lo), d = lo + gr * (hi - lo);
     for (var i = 0; i < 60; i++) {
-      if (target(Math.exp(c)) < target(Math.exp(d))) { hi = d; d = c; c = hi - gr * (hi - lo); }
-      else { lo = c; c = d; d = lo + gr * (hi - lo); }
+      if (target(Math.exp(c)) < target(Math.exp(d))) { lo = c; c = d; d = lo + gr * (hi - lo); }
+      else { hi = d; d = c; c = hi - gr * (hi - lo); }
     }
     var peak = Math.exp((lo + hi) / 2);
     if (target(peak) < 0) return null;
@@ -120,12 +131,27 @@
     for (i = 1; i < D.rows.length; i++) if (D.rows[i].implied_value_usd > D.rows[i - 1].implied_value_usd) mono = false;
     var watch = D.rows.filter(function (x) { return x.tag === 'watchlist'; }).length;
     var ledgerSum = D.ledger.reduce(function (s, l) { return s + l.count; }, 0);
-    var ok = matched === D.rows.length && seal === D.seal && mono && watch === C.watchlist && ledgerSum === C.protocols;
+    // The priced peers' fitted values re-derive from the same published line, whenever the kept
+    // value terms are only the ones a peer's published fields (TVL, category) can feed.
+    var peerMatched = null;
+    if (V.intercept === null || (V.growth_coef === null && V.age_coef === null && V.chains_coef === null)) {
+      peerMatched = 0;
+      for (i = 0; i < D.peers.length; i++) {
+        var pp = D.peers[i];
+        var pred = V.intercept === null ? pp.tvl_usd * V.flat_ratio
+          : Math.exp(V.intercept + V.slope * (Math.log(pp.tvl_usd) - Math.log(1e8)) + (V.cat_offsets[pp.category] || 0));
+        if (Math.abs(pred - pp.pred_usd) <= Math.max(2, pp.pred_usd * 0.001)) peerMatched++;
+      }
+    }
+    var ok = matched === D.rows.length && seal === D.seal && mono && watch === C.watchlist && ledgerSum === C.protocols &&
+      (peerMatched === null || peerMatched === D.peers.length);
     var el = $('#integrity');
     el.className = 'integrity ' + (ok ? 'ok' : 'bad');
     el.textContent = ok
-      ? 'Integrity ✓ — this page recomputed all ' + D.rows.length + ' implied values from the published fit and matched every one within $1; the board seal, the rank order, all ' + C.watchlist + ' watchlist rows and the ' + ledgerSum + '-protocol ledger re-check.'
-      : 'Integrity ✗ — recomputation matched ' + matched + ' of ' + D.rows.length + ' rows; seal ' + (seal === D.seal ? 'ok' : 'MISMATCH') + '; rank order ' + (mono ? 'ok' : 'BROKEN') + '; watchlist rows ' + watch + '; ledger ' + ledgerSum + '. Do not trust this page.';
+      ? 'Integrity ✓ — this page recomputed all ' + D.rows.length + ' implied values from the published fit and matched every one within $1; the board seal, the rank order, all ' + C.watchlist + ' watchlist rows and the ' + ledgerSum + '-protocol ledger re-check' +
+        (peerMatched === null ? '.' : '; the ' + D.peers.length + ' priced peers\u2019 fitted values re-derive from the same line.')
+      : 'Integrity ✗ — recomputation matched ' + matched + ' of ' + D.rows.length + ' rows; seal ' + (seal === D.seal ? 'ok' : 'MISMATCH') + '; rank order ' + (mono ? 'ok' : 'BROKEN') + '; watchlist rows ' + watch + '; ledger ' + ledgerSum +
+        (peerMatched === null ? '' : '; peer fits ' + peerMatched + ' of ' + D.peers.length) + '. Do not trust this page.';
   })();
   $('#kpis').innerHTML = [
     ['Value fit, held out', 'miss ' + miss(V.wf_miss), 'walk-forward on ' + V.wf_n + ' newer peers; leave-one-out ' + miss(V.loo_miss) + '. The flat multiple it replaced: ' + miss(V.flat_wf_miss) + ' / ' + miss(V.flat_loo_miss) + '.'],
@@ -172,6 +198,48 @@
       rows.map(function (t) {
         return '<tr><td>' + t[0] + '</td><td class="num">' + t[1].toFixed(3) + '</td><td class="num">' + t[2].toFixed(3) + '</td><td class="num">' + (t[1] / t[2]).toFixed(1) + '</td></tr>';
       }).join('');
+  })();
+
+  // The value fit, drawn: every priced peer as a dot in (TVL, market cap) log-log space, the fitted
+  // size curve through them, and the P25–P75 band of the fit's leave-one-out residuals — the same
+  // band every board row prints as its range. Every coordinate derives at draw time from published
+  // data (D.peers and D.fit.value), so the chart cannot drift from the numbers it pictures.
+  (function fitScatter() {
+    var el = $('#fit-scatter');
+    if (!el || !D.peers.length) return;
+    var W = 760, H = 300, mL = 58, mR = 12, mT = 12, mB = 36;
+    var pw = W - mL - mR, ph = H - mT - mB;
+    var xs = D.peers.map(function (p) { return Math.log10(Math.max(1, p.tvl_usd)); });
+    var ys = D.peers.map(function (p) { return Math.log10(Math.max(1, p.mcap_usd)); });
+    var x0 = Math.floor(Math.min.apply(null, xs)), x1 = Math.ceil(Math.max.apply(null, xs));
+    var y0 = Math.floor(Math.min.apply(null, ys)), y1 = Math.ceil(Math.max.apply(null, ys));
+    if (x1 - x0 < 2) x1 = x0 + 2;
+    if (y1 - y0 < 2) y1 = y0 + 2;
+    var X = function (v) { return (mL + (v - x0) / (x1 - x0) * pw).toFixed(1); };
+    var Y = function (v) { return (mT + (y1 - v) / (y1 - y0) * ph).toFixed(1); };
+    var lineAt = function (lx) { // the fit's log10 market cap at log10 TVL lx
+      if (V.intercept === null) return lx + Math.log10(V.flat_ratio);
+      return V.intercept / Math.LN10 + V.slope * (lx - 8);
+    };
+    var q25 = V.resid_q25 / Math.LN10, q75 = V.resid_q75 / Math.LN10;
+    var s = '<svg class="fitscatter" viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="Scatter of the priced peers: market cap against TVL, with the fitted size curve and its P25 to P75 band">';
+    var g;
+    for (g = x0; g <= x1; g++) s += '<line x1="' + X(g) + '" y1="' + mT + '" x2="' + X(g) + '" y2="' + (H - mB) + '" stroke="#141d29"/><text x="' + X(g) + '" y="' + (H - mB + 16) + '" fill="#5f7082" font-size="10" text-anchor="middle">' + usd(Math.pow(10, g)) + '</text>';
+    for (g = y0; g <= y1; g++) s += '<line x1="' + mL + '" y1="' + Y(g) + '" x2="' + (W - mR) + '" y2="' + Y(g) + '" stroke="#141d29"/><text x="' + (mL - 6) + '" y="' + (parseFloat(Y(g)) + 3.5).toFixed(1) + '" fill="#5f7082" font-size="10" text-anchor="end">' + usd(Math.pow(10, g)) + '</text>';
+    s += '<path d="M' + X(x0) + ' ' + Y(lineAt(x0) + q75) + ' L' + X(x1) + ' ' + Y(lineAt(x1) + q75) + ' L' + X(x1) + ' ' + Y(lineAt(x1) + q25) + ' L' + X(x0) + ' ' + Y(lineAt(x0) + q25) + ' Z" fill="#e8a33d" opacity="0.08"/>';
+    s += '<line x1="' + X(x0) + '" y1="' + Y(lineAt(x0)) + '" x2="' + X(x1) + '" y2="' + Y(lineAt(x1)) + '" stroke="#e8a33d" stroke-width="1.6"/>';
+    var inside = 0;
+    D.peers.forEach(function (p) {
+      var resid = Math.log(p.mcap_usd / p.pred_usd);
+      var inBand = resid >= V.resid_q25 && resid <= V.resid_q75;
+      if (inBand) inside++;
+      s += '<circle cx="' + X(Math.log10(Math.max(1, p.tvl_usd))) + '" cy="' + Y(Math.log10(Math.max(1, p.mcap_usd))) + '" r="3" fill="' + (inBand ? '#4f9da6' : '#8a5a1d') + '" opacity="0.8"><title>' + esc(p.name) + ' — TVL ' + usd(p.tvl_usd) + ', cap ' + usd(p.mcap_usd) + ', fit ' + usd(p.pred_usd) + '</title></circle>';
+    });
+    s += '<text x="' + (W - mR) + '" y="' + (H - 4) + '" fill="#5f7082" font-size="10" text-anchor="end">TVL →</text></svg>';
+    el.innerHTML = s;
+    $('#fit-scatter-note').textContent = 'Each dot is one of the ' + D.peers.length + ' priced peers the value fit learns from (teal inside the band, brown outside); ' +
+      'the amber line is the fitted size curve and the shaded band is the P25–P75 band of its leave-one-out residuals — the same band every board row prints as its range. ' +
+      inside + ' of ' + D.peers.length + ' peers land inside it against the full fit; the band\u2019s held-out coverage is tested in the cards at the top of this page.';
   })();
 
   // ------------------------------------------------------------ the board
@@ -389,8 +457,9 @@
     var matrix = '<tr><th>Net of fees and T-bills</th>' + shares.map(function (s) { return '<th class="num">' + pct(s, 1) + ' of the drop</th>'; }).join('') + '</tr>' +
       tickets.map(function (t) {
         return '<tr><td>' + usdFull(t) + ' ticket</td>' + shares.map(function (s) {
-          var n = econ(r, t, s).net;
-          return '<td class="num">' + signed(n) + '</td>';
+          var cell = econ(r, t, s);
+          var cur = t === state.ticket && s === state.share;
+          return '<td class="num' + (cur ? ' cur' : '') + '"><span class="verdict ' + cell.verdict + '">' + vName[cell.verdict] + '</span> ' + signed(cell.net) + '</td>';
         }).join('') + '</tr>';
       }).join('');
     $('#detail').innerHTML =
@@ -414,6 +483,7 @@
       '<p class="note">Across these eight nearest peers the fit\u2019s median miss is ' + miss(nearMed) + (sameCat.length ? '; across the ' + sameCat.length + ' priced peers in this row\u2019s own category it is ' + miss(med(sameCat.map(function (p) { return p.mcap_usd / p.pred_usd; }))) : '') +
       '. Overall the fit misses individual peers by a median of ' + miss(V.loo_miss) + ' leave-one-out — that scatter is exactly what this row\u2019s P25–P75 range is drawn from.</p>' +
       '<h3>The same position at other tickets and shares</h3><div class="tablewrap"><table>' + matrix + '</table></div>' +
+      '<p class="note">The outlined cell is the scenario the board above is priced at; every other cell re-prices this same row at that ticket and share — same fees, same T-bill rate, same hold.</p>' +
       '<h3>The farm plan — ' + r.farm_steps.length + ' steps</h3><ol class="plan">' +
       r.farm_steps.map(function (s) { var p = splitStep(s); return '<li>' + esc(p.body) + (p.cost ? '<span class="stepmeta">Cost: ' + esc(p.cost) + ' · Time: ' + esc(p.time) + '</span>' : '') + '</li>'; }).join('') + '</ol>';
     $('#view-board').hidden = true;
